@@ -39,6 +39,13 @@ private func makeFrame(width: Int, height: Int, dot: CGRect?) -> CVPixelBuffer {
 @main
 struct StationaryFlightDetectorHarness {
     static func main() {
+        for persistent in [true, false] {
+            run(persistent: persistent)
+        }
+        print("PASS stopped target localized, vanished target rejected")
+    }
+
+    static func run(persistent: Bool) {
         let detector = StationaryFlightDetector()
         detector.minimumFrameInterval = 0
         detector.calibrationFrameCount = 12
@@ -73,17 +80,19 @@ struct StationaryFlightDetectorHarness {
         let stoppedDot = CGRect(x: 42 + 11 * 11, y: 102, width: 6, height: 6)
         for _ in 0..<8 {
             let output = detector.process(
-                pixelBuffer: makeFrame(width: width, height: height, dot: stoppedDot),
+                pixelBuffer: makeFrame(width: width, height: height, dot: persistent ? stoppedDot : nil),
                 timestamp: timestamp
             )
             timestamp += 1.0 / 60.0
             landing = landing ?? output?.landingCandidate
         }
 
-        guard sawFlightTrack, landing != nil else {
+        guard sawFlightTrack, (landing != nil) == persistent else {
             fputs("FAIL sawFlightTrack=\(sawFlightTrack) landing=\(landing != nil)\n", stderr)
             exit(1)
         }
-        print("PASS flight track and landing candidate detected")
+        if let point = landing?.lastMotionPoint {
+            precondition(hypot(point.x-stoppedDot.midX,point.y-stoppedDot.midY) <= 2)
+        }
     }
 }

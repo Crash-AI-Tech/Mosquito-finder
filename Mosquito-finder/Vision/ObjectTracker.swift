@@ -6,25 +6,24 @@
 //
 
 import Foundation
-import Combine
 import Vision
 import CoreVideo
 import CoreGraphics
 
 /// 目标追踪器
 /// 使用 Vision 框架的追踪能力保持目标锁定
-class ObjectTracker: ObservableObject {
+nonisolated class ObjectTracker {
     
     // MARK: - Published Properties
     
-    @Published var trackedTargets: [TrackedTarget] = []
+    var trackedTargets: [TrackedTarget] = []
     
     /// 仅包含稳定的目标 (用于 UI 显示)
     var stableTargets: [TrackedTarget] {
         trackedTargets.filter { $0.isStable }
     }
     
-    @Published var isTracking = false
+    var isTracking = false
     
     // MARK: - Configuration
     
@@ -92,7 +91,7 @@ class ObjectTracker: ObservableObject {
         cleanupStaleTargets()
         
         // 保存当前帧，供下一帧对位
-        self.lastFramePixelBuffer = pixelBuffer
+        self.lastFramePixelBuffer = useVisionTracking ? pixelBuffer : nil
     }
     
     // MARK: - Private Context for Anchoring
@@ -161,6 +160,7 @@ class ObjectTracker: ObservableObject {
     /// 清空所有目标
     func reset() {
         trackedTargets.removeAll()
+        lastFramePixelBuffer = nil
         trackingRequests.removeAll()
         lastObservations.removeAll()
     }
@@ -216,7 +216,7 @@ class ObjectTracker: ObservableObject {
                 max(detection.boundingBox.width, detection.boundingBox.height),
                 max(target.boundingBox.width, target.boundingBox.height)
             )
-            let centerThreshold = max(24, maxSide * 1.8)
+            let centerThreshold = max(15, min(60, maxSide * 0.85))
             let centerScore = max(0, 1 - centerDistance / centerThreshold)
             let score = CGFloat(iou) * 1.7 + centerScore * 0.75
 
@@ -232,7 +232,7 @@ class ObjectTracker: ObservableObject {
     private func updateTarget(_ id: UUID, with detection: SuspectRegion) {
         if let index = trackedTargets.firstIndex(where: { $0.id == id }) {
             // 平滑更新位置（避免抖动）
-            let smoothFactor: CGFloat = 0.3
+            let smoothFactor: CGFloat = 0.8
             let currentBox = trackedTargets[index].boundingBox
             let newBox = CGRect(
                 x: currentBox.origin.x * (1 - smoothFactor) + detection.boundingBox.origin.x * smoothFactor,
@@ -262,6 +262,7 @@ class ObjectTracker: ObservableObject {
             if !matchedTargetIDs.contains(id) {
                 // 仅对未匹配的目标增加丢失计数
                 trackedTargets[index].framesMissed += 1
+                trackedTargets[index].detectedFrameCount = 0
             }
         }
     }

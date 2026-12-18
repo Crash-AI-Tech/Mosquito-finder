@@ -1,0 +1,105 @@
+import SwiftUI
+
+struct ScanSettings: View {
+    @Environment(\.locale) private var l
+    @AppStorage("enableHaptics") private var haptics = true
+    @AppStorage("autoFlashlight") private var light = true
+    @AppStorage("appLanguage") private var language = ""
+    @AppStorage("scanDiagnostics") private var diagnostics = false
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $light) {
+                    Label(l.scan("暗处自动补光", "Automatic low-light torch"), systemImage: "flashlight.on.fill")
+                }
+                Toggle(isOn: $haptics) {
+                    Label(l.scan("轻触反馈", "Haptics"), systemImage: "iphone.radiowaves.left.and.right")
+                }
+                Picker(l.scan("语言", "Language"), selection: $language) {
+                    Text(l.scan("跟随系统", "System")).tag("")
+                    Text(verbatim: "简体中文").tag("zh-Hans")
+                    Text(verbatim: "English").tag("en")
+                }
+            }
+            Section(l.scan("扫描技巧", "How to scan")) {
+                Label(
+                    l.scan("先扫浅色墙面，沿箭头把黄圈移到中央。", "Scan a light wall. Center the yellow ring."),
+                    systemImage: "viewfinder")
+                Label(
+                    l.scan(
+                        "靠近后稳住手机。也可以轻点底部圆键，定格查看。",
+                        "Move closer and hold still. Tap the shutter to freeze the view."), systemImage: "scope")
+                Label(
+                    l.scan(
+                        "监测飞行时固定手机。可能落点需要近拍核对。",
+                        "For flight monitoring, prop up your phone. Check possible landings up close."),
+                    systemImage: "waveform.path")
+            }.font(.subheadline).listRowSpacing(4)
+            Section {
+                Toggle(l.scan("显示检测数据", "Show diagnostics"), isOn: $diagnostics)
+                NavigationLink {
+                    SettingsView()
+                } label: {
+                    Label(l.scan("高级识别参数", "Advanced detection"), systemImage: "slider.horizontal.3")
+                }
+            } header: {
+                Text(l.scan("真机测试", "Device testing"))
+            } footer: {
+                Text(
+                    l.scan(
+                        "依次显示候选数量、单帧耗时与本次复核的蚊子分数。画面仅保留在本次运行的内存中。",
+                        "Candidate count, processing time and mosquito score. Images stay in memory for this run.")
+                )
+            }
+            LabeledContent(l.scan("版本", "Version"), value: Bundle.main.scanVersion)
+        }.navigationTitle(l.scan("设置", "Settings"))
+    }
+}
+
+extension Bundle {
+    var scanVersion: String {
+        let version = infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        let build = infoDictionary?["CFBundleVersion"] as? String ?? "—"
+        return "\(version) (\(build))"
+    }
+}
+
+struct ScanHistory: View {
+    @Environment(\.locale) private var l
+    @ObservedObject private var store = HuntingStatsStore.shared
+    @State var reference: LocationFrame?
+    let forget: () -> Void
+    var body: some View {
+        List {
+            if let frame = reference {
+                Section(l.scan("上次位置 · 本次运行有效", "Last position · This run only")) {
+                    MarkedFrame(frame: frame).frame(height: 300)
+                    Button(l.scan("清除参考图", "Clear reference"), role: .destructive) {
+                        forget()
+                        reference = nil
+                    }
+                }
+            }
+            if store.hits.isEmpty && reference == nil {
+                ContentUnavailableView(
+                    l.scan("还没有记录", "No finds yet"), systemImage: "scope",
+                    description: Text(l.scan("定格后点「找到了」，就会记下时间。", "Tap Found it to record a sighting.")))
+            } else if !store.hits.isEmpty {
+                Section(l.scan("最近记录", "Recent activity")) {
+                    ForEach(store.hits.prefix(30)) { record in
+                        HStack {
+                            Image(systemName: record.byUser == true ? "checkmark.circle.fill" : "clock")
+                                .foregroundStyle(Color.scanMint)
+                            Text(
+                                record.byUser == true
+                                    ? l.scan("我找到了", "Found it") : l.scan("旧版识别", "Legacy detection"))
+                            Spacer()
+                            Text(record.timestamp, format: .dateTime.month().day().hour().minute())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }.navigationTitle(l.scan("位置记录", "History"))
+    }
+}

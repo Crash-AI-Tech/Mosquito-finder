@@ -11,7 +11,7 @@ import CoreGraphics
 
 // MARK: - Runtime Detection Configuration
 
-enum RuntimeModelMode: String, CaseIterable, Identifiable {
+nonisolated enum RuntimeModelMode: String, CaseIterable, Identifiable {
     case classic = "classic"
     case detectorDfine = "detector_dfine"
     case detectorYolox = "detector_yolox"
@@ -84,7 +84,7 @@ enum RuntimeModelMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum ClassicDetectionPreset: String, CaseIterable, Identifiable {
+nonisolated enum ClassicDetectionPreset: String, CaseIterable, Identifiable {
     case balanced
     case strict
 
@@ -116,7 +116,7 @@ enum ClassicDetectionPreset: String, CaseIterable, Identifiable {
     }
 }
 
-struct RuntimeDetectionSettings {
+nonisolated struct RuntimeDetectionSettings {
     private static let dfineFullFrameSettingsVersion = 2
     private static let detectorTwoStageSettingsVersion = 1
 
@@ -181,7 +181,7 @@ struct RuntimeDetectionSettings {
         modelMode: .detectorDfine,
         stage2ConfidenceThreshold: 0.95,
         minZoomFactor: 1.5,
-        centerRegionRatio: 0.38,
+        centerRegionRatio: 0.135,
         minTargetSize: 10,
         stableFrameCount: 5,
         stage2Cooldown: 0.6,
@@ -262,11 +262,14 @@ struct RuntimeDetectionSettings {
             applyPreset(.detectorDfine)
         }
 
+        let storedCenter = CGFloat(defaults.doubleOrDefault("centerRegionRatio", Double(preset.centerRegionRatio)))
+        // Migrate only the old stock D-FINE center gate. Keep deliberate tuning.
+        let centerRatio = mode == .detectorDfine && storedCenter == 0.38 ? preset.centerRegionRatio : storedCenter
         return RuntimeDetectionSettings(
             modelMode: mode,
             stage2ConfidenceThreshold: Float(defaults.doubleOrDefault("stage2ConfidenceThreshold", Double(preset.stage2ConfidenceThreshold))),
             minZoomFactor: CGFloat(defaults.doubleOrDefault("minZoomFactor", Double(preset.minZoomFactor))),
-            centerRegionRatio: CGFloat(defaults.doubleOrDefault("centerRegionRatio", Double(preset.centerRegionRatio))),
+            centerRegionRatio: centerRatio,
             minTargetSize: CGFloat(defaults.doubleOrDefault("minTargetSize", Double(preset.minTargetSize))),
             stableFrameCount: max(2, defaults.integerOrDefault("stableFrameCount", preset.stableFrameCount)),
             stage2Cooldown: defaults.doubleOrDefault("stage2Cooldown", preset.stage2Cooldown),
@@ -312,7 +315,7 @@ struct RuntimeDetectionSettings {
     }
 }
 
-private extension UserDefaults {
+private nonisolated extension UserDefaults {
     func doubleOrDefault(_ key: String, _ defaultValue: Double) -> Double {
         object(forKey: key) == nil ? defaultValue : double(forKey: key)
     }
@@ -324,7 +327,7 @@ private extension UserDefaults {
 
 // MARK: - Stage 1 Output
 
-enum CandidateSource: String {
+nonisolated enum CandidateSource: String {
     case detector
     case darkSpot
     case blob
@@ -345,7 +348,7 @@ enum CandidateSource: String {
 }
 
 /// 可疑区域 - Stage 1 Radar 检测输出
-struct SuspectRegion: Identifiable, Equatable {
+nonisolated struct SuspectRegion: Identifiable, Equatable {
     let id = UUID()
     var boundingBox: CGRect
     var confidence: Float
@@ -381,7 +384,7 @@ struct SuspectRegion: Identifiable, Equatable {
 // MARK: - Target State
 
 /// 目标状态枚举
-enum TargetState: String, CaseIterable {
+nonisolated enum TargetState: String, CaseIterable {
     case suspect    // 黄色光圈 - 可疑
     case engaging   // 正在确认中
     case confirmed  // 红色锁定 - 确认是蚊子
@@ -400,7 +403,7 @@ enum TargetState: String, CaseIterable {
 // MARK: - Tracked Target
 
 /// 被追踪的目标
-struct TrackedTarget: Identifiable, Equatable {
+nonisolated struct TrackedTarget: Identifiable, Equatable {
     let id: UUID
     var boundingBox: CGRect
     var trackingConfidence: Float
@@ -465,7 +468,7 @@ struct TrackedTarget: Identifiable, Equatable {
 // MARK: - Classification Result
 
 /// Stage 2 分类结果
-struct ClassificationResult {
+nonisolated struct ClassificationResult {
     let isMosquito: Bool
     let confidence: Float
     let processingTime: TimeInterval
@@ -487,7 +490,7 @@ struct ClassificationResult {
 // MARK: - Hunting Phase
 
 /// 狩猎阶段
-enum HuntingPhase: String, CaseIterable {
+nonisolated enum HuntingPhase: String, CaseIterable {
     case idle       // 空闲/启动中
     case scanning   // 广角搜索 (Stage 1)
     case engaging   // 锁定确认中
@@ -516,7 +519,7 @@ enum HuntingPhase: String, CaseIterable {
 
 /// User-facing guidance derived from the vision pipeline.
 /// It keeps the camera experience task-oriented instead of exposing raw model states.
-enum GuidanceState: Equatable {
+nonisolated enum GuidanceState: Equatable {
     case scanning
     case holdStill
     case candidateFound
@@ -614,7 +617,7 @@ enum GuidanceState: Equatable {
 // MARK: - Vision Diagnostics
 
 /// Phase A/B 使用的视觉链路诊断数据
-struct VisionDiagnostics {
+nonisolated struct VisionDiagnostics {
     var frameSize: CGSize = .zero
     var previewSize: CGSize = .zero
     var stage1CandidateCount: Int = 0
@@ -654,7 +657,7 @@ struct VisionDiagnostics {
 // MARK: - Detection Settings
 
 /// 检测配置
-struct DetectionSettings {
+nonisolated struct DetectionSettings {
     /// Stage 1 置信度阈值 (低阈值 = 高召回率)
     var stage1Threshold: Float = 0.1
     

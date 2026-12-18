@@ -12,7 +12,7 @@ import CoreML
 import CoreVideo
 import Vision
 
-final class CandidateClassifier {
+nonisolated final class CandidateClassifier {
     private var request: VNCoreMLRequest?
     private var isModelLoaded = false
 

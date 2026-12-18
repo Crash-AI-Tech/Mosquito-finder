@@ -7,15 +7,14 @@
 //
 
 import Foundation
-import Combine
 import CoreGraphics
 import CoreVideo
 
-final class CandidateSearchEngine: ObservableObject {
+nonisolated final class CandidateSearchEngine {
 
-    @Published var isProcessing = false
-    @Published var lastProcessingTime: TimeInterval = 0
-    @Published var candidateCount: Int = 0
+    var isProcessing = false
+    var lastProcessingTime: TimeInterval = 0
+    var candidateCount: Int = 0
 
     var modelMode: RuntimeModelMode = .classic
     var maxCandidates: Int = 8
@@ -36,27 +35,32 @@ final class CandidateSearchEngine: ObservableObject {
     private var previousMotionGrid: MotionGrid?
     private let motionCellSize = 16
 
-    func search(pixelBuffer: CVPixelBuffer) -> [SuspectRegion] {
+    func reset() {
+        lastFrameTime = nil
+        tracks.removeAll()
+        previousMotionGrid = nil
+    }
+
+    // nil means a frame was throttled. Only an evaluated empty frame counts as a miss.
+    func search(pixelBuffer: CVPixelBuffer) -> [SuspectRegion]? {
         let now = Date()
         if let lastFrameTime, now.timeIntervalSince(lastFrameTime) < frameInterval {
-            return []
+            return nil
         }
-        if isBusy { return [] }
+        if isBusy { return nil }
 
         isBusy = true
         lastFrameTime = now
         let started = now
-        DispatchQueue.main.async { self.isProcessing = true }
+        isProcessing = true
 
         var output: [SuspectRegion] = []
         defer {
             let duration = Date().timeIntervalSince(started)
             let count = output.count
-            DispatchQueue.main.async {
-                self.isProcessing = false
-                self.lastProcessingTime = duration
-                self.candidateCount = count
-            }
+            isProcessing = false
+            lastProcessingTime = duration
+            candidateCount = count
             isBusy = false
         }
 
@@ -105,7 +109,10 @@ final class CandidateSearchEngine: ObservableObject {
         )
         let step = 18
         let margin = 36
-        var candidates: [SuspectRegion] = []
+        var candidates = WallSpotSearch.detect(
+            bytes: buffer, stride: bytesPerRow, width: width, height: height,
+            contrast: adaptiveContrastThreshold, limit: maxCandidates
+        )
 
         for y in stride(from: margin, to: height - margin, by: step) {
             for x in stride(from: margin, to: width - margin, by: step) {
@@ -486,7 +493,7 @@ final class CandidateSearchEngine: ObservableObject {
                 continue
             }
 
-            tracks[trackIndex].rect = blend(tracks[trackIndex].rect, candidate.boundingBox, factor: 0.42)
+            tracks[trackIndex].rect = blend(tracks[trackIndex].rect, candidate.boundingBox, factor: 0.78)
             tracks[trackIndex].score = max(tracks[trackIndex].score * 0.72, rankedScore(candidate))
             tracks[trackIndex].source = dominantSource(existing: tracks[trackIndex].source, incoming: candidate.source)
             tracks[trackIndex].hits += 1
@@ -498,6 +505,7 @@ final class CandidateSearchEngine: ObservableObject {
 
         for index in tracks.indices where !matchedTrackIDs.contains(tracks[index].id) {
             tracks[index].misses += 1
+            tracks[index].hits = 0
             tracks[index].score *= 0.78
         }
 
@@ -513,7 +521,7 @@ final class CandidateSearchEngine: ObservableObject {
 
         tracks.removeAll { $0.misses > maxTrackMisses || $0.score < 0.04 }
 
-        let stableRegions = tracks.map { track -> SuspectRegion in
+        let stableRegions = tracks.filter { $0.misses == 0 }.map { track -> SuspectRegion in
             let stability = min(1, Float(track.hits) / 4.0)
             let score = min(1, track.score * (0.55 + stability * 0.55))
             return SuspectRegion(
@@ -538,7 +546,7 @@ final class CandidateSearchEngine: ObservableObject {
             let iou = intersectionOverUnion(candidate.boundingBox, tracks[index].rect)
             let centerDistance = hypot(candidate.center.x - tracks[index].rect.midX, candidate.center.y - tracks[index].rect.midY)
             let maxSide = max(candidate.boundingBox.width, candidate.boundingBox.height, tracks[index].rect.width, tracks[index].rect.height)
-            let centerThreshold = max(28, maxSide * 1.9)
+            let centerThreshold = max(16, min(64, maxSide * 0.95))
             let centerScore = max(0, 1 - centerDistance / centerThreshold)
             let score = iou * 1.5 + centerScore * 0.85
 
@@ -593,13 +601,13 @@ final class CandidateSearchEngine: ObservableObject {
         centerY: Int,
         radius: Int
     ) -> BrightnessStats {
-        var values: [Float] = []
+        var stats = BrightnessStats()
         for dy in stride(from: -radius, through: radius, by: max(1, radius / 2)) {
             for dx in stride(from: -radius, through: radius, by: max(1, radius / 2)) {
-                values.append(brightness(buffer: buffer, bytesPerRow: bytesPerRow, x: centerX + dx, y: centerY + dy))
+                stats.add(brightness(buffer: buffer, bytesPerRow: bytesPerRow, x: centerX + dx, y: centerY + dy))
             }
         }
-        return BrightnessStats(values: values)
+        return stats
     }
 
     private func sampleRingStats(
@@ -610,17 +618,17 @@ final class CandidateSearchEngine: ObservableObject {
         innerRadius: Int,
         outerRadius: Int
     ) -> BrightnessStats {
-        var values: [Float] = []
+        var stats = BrightnessStats()
         let step = 6
         for dy in stride(from: -outerRadius, through: outerRadius, by: step) {
             for dx in stride(from: -outerRadius, through: outerRadius, by: step) {
                 let distance = sqrt(Float(dx * dx + dy * dy))
                 if distance >= Float(innerRadius), distance <= Float(outerRadius) {
-                    values.append(brightness(buffer: buffer, bytesPerRow: bytesPerRow, x: centerX + dx, y: centerY + dy))
+                    stats.add(brightness(buffer: buffer, bytesPerRow: bytesPerRow, x: centerX + dx, y: centerY + dy))
                 }
             }
         }
-        return BrightnessStats(values: values)
+        return stats
     }
 
     private func sampleFrameStats(
@@ -649,7 +657,7 @@ final class CandidateSearchEngine: ObservableObject {
     }
 }
 
-private struct CandidateTrack {
+private nonisolated struct CandidateTrack {
     let id = UUID()
     var rect: CGRect
     var score: Float
@@ -659,24 +667,26 @@ private struct CandidateTrack {
     var lastSeen = Date()
 }
 
-private struct MotionGrid {
+private nonisolated struct MotionGrid {
     let width: Int
     let height: Int
     let values: [Float]
 }
 
-private struct BrightnessStats {
-    let mean: Float
-    let variance: Float
+private nonisolated struct BrightnessStats {
+    private var sum: Float = 0
+    private var squares: Float = 0
+    private var count: Float = 0
+    var mean: Float { count > 0 ? sum / count : 0 }
+    var variance: Float { count > 0 ? max(0, squares / count - mean * mean) : 1 }
 
-    init(values: [Float]) {
-        guard !values.isEmpty else {
-            mean = 0
-            variance = 1
-            return
-        }
-        let computedMean = values.reduce(0, +) / Float(values.count)
-        mean = computedMean
-        variance = values.reduce(0) { $0 + pow($1 - computedMean, 2) } / Float(values.count)
+    init(values: [Float] = []) {
+        for value in values { add(value) }
+    }
+
+    mutating func add(_ value: Float) {
+        sum += value
+        squares += value * value
+        count += 1
     }
 }

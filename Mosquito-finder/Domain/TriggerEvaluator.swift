@@ -1,104 +1,83 @@
-//
-//  TriggerEvaluator.swift
-//  Mosquito-finder
-//
-//  触发评估器 - 判断是否满足 Stage 2 触发条件
-//
-
-import Foundation
 import CoreGraphics
+import Foundation
 
-/// 触发评估器
-struct TriggerEvaluator {
-    
-    // MARK: - Configuration
-    
-    /// 触发 Stage 2 的最小变焦倍数。先要求用户主动放大，降低随机背景误触发。
-    var minZoomFactor: CGFloat = 2.0
-    
-    /// 中心区域半径（相对于屏幕短边的比例）
-    var centerRegionRatio: CGFloat = 0.25
-    
-    /// 触发 Stage 2 的最小目标尺寸（像素）
-    var minTargetSize: CGFloat = 20
+nonisolated struct TriggerEvaluator {
+    private let settings: RuntimeDetectionSettings
+    init(settings: RuntimeDetectionSettings = .strict) { self.settings = settings }
 
-    init(settings: RuntimeDetectionSettings = .strict) {
-        self.minZoomFactor = settings.minZoomFactor
-        self.centerRegionRatio = settings.centerRegionRatio
-        self.minTargetSize = settings.minTargetSize
+    func isTargetInCenter(_ target: TrackedTarget, screenSize: CGSize) -> Bool {
+        let distance = hypot(target.center.x - screenSize.width / 2, target.center.y - screenSize.height / 2)
+        return distance <= min(screenSize.width, screenSize.height) * settings.centerRegionRatio
     }
 
-    mutating func apply(settings: RuntimeDetectionSettings) {
-        minZoomFactor = settings.minZoomFactor
-        centerRegionRatio = settings.centerRegionRatio
-        minTargetSize = settings.minTargetSize
-    }
-    
-    // MARK: - Public Methods
-    
-    /// 评估是否应该激活 Stage 2
+    /// Approaching may help acquire a target, but motion alone is never proof.
+    /// A resolved target can be verified at 1x, even after the user stops moving.
     func shouldActivateStage2(
-        target: TrackedTarget,
-        zoomFactor: CGFloat,
-        isApproaching: Bool,
+        target: TrackedTarget, zoomFactor: CGFloat, isApproaching: Bool,
         screenSize: CGSize
     ) -> Bool {
-        // 条件 1: 目标在屏幕中心区域
-        let isInCenter = isTargetInCenter(target: target, screenSize: screenSize)
-        
-        // 条件 2: 变焦足够大
-        let isZoomedIn = zoomFactor >= minZoomFactor
-        
-        // 条件 4: 目标尺寸足够大（Stage1 框约 22px，阈值 15px）
-        let isBigEnough = target.size.width >= minTargetSize || target.size.height >= minTargetSize
-        
-        // 必须在中心区域才触发 Stage 2，减少边缘杂点误报。
-        let triggerConditionMet = isInCenter && isZoomedIn
-        
-        return triggerConditionMet && isBigEnough
+        guard target.isStable, target.framesMissed == 0, target.state != .dismissed,
+            isTargetInCenter(target, screenSize: screenSize)
+        else { return false }
+        let side = max(target.size.width, target.size.height)
+        let resolved = side >= max(18, settings.minTargetSize * 1.5)
+        return side >= settings.minTargetSize
+            && (resolved || zoomFactor >= settings.minZoomFactor || (isApproaching && side >= 14))
     }
-    
-    /// 检查目标是否在屏幕中心
-    func isTargetInCenter(target: TrackedTarget, screenSize: CGSize) -> Bool {
-        let screenCenter = CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
-        let centerRadius = min(screenSize.width, screenSize.height) * centerRegionRatio
-        
-        let distance = hypot(target.center.x - screenCenter.x, target.center.y - screenCenter.y)
-        
-        return distance <= centerRadius
+}
+
+nonisolated enum FrameGeometry {
+    static func square(around box: CGRect, side: CGFloat, in size: CGSize) -> CGRect {
+        let edge = min(ceil(side), size.width, size.height)
+        return CGRect(
+            x: min(max(0, round(box.midX - edge / 2)), size.width - edge),
+            y: min(max(0, round(box.midY - edge / 2)), size.height - edge), width: edge, height: edge)
     }
-    
-    /// 计算目标到中心的距离
-    func distanceToCenter(target: TrackedTarget, screenSize: CGSize) -> CGFloat {
-        let screenCenter = CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
-        return hypot(target.center.x - screenCenter.x, target.center.y - screenCenter.y)
+
+    static func crops(around box: CGRect, in size: CGSize) -> [CGRect] {
+        let span = max(box.width, box.height)
+        let tight = square(around: box, side: max(48, span * 2.2), in: size)
+        let wide = square(around: box, side: max(96, span * 3.6), in: size)
+        return tight == wide ? [tight] : [tight, wide]
     }
-    
-    /// 获取满足的触发条件列表
-    func getActiveTriggers(
-        target: TrackedTarget,
-        zoomFactor: CGFloat,
-        isApproaching: Bool,
-        screenSize: CGSize
-    ) -> [String] {
-        var triggers: [String] = []
-        
-        if isTargetInCenter(target: target, screenSize: screenSize) {
-            triggers.append("center")
+
+    static func projected(_ rect: CGRect, image: CGSize, viewport: CGSize, fill: Bool) -> CGRect {
+        guard image.width > 0, image.height > 0 else { return .zero }
+        let sx = viewport.width / image.width
+        let sy = viewport.height / image.height
+        let scale = fill ? max(sx, sy) : min(sx, sy)
+        return rect.applying(
+            CGAffineTransform(
+                a: scale, b: 0, c: 0, d: scale,
+                tx: (viewport.width - image.width * scale) / 2, ty: (viewport.height - image.height * scale) / 2))
+    }
+
+    // Video output is rotated clockwise 90° from the back camera's device space.
+    static func focusPoint(_ center: CGPoint, image: CGSize, rotation: CGFloat = 90) -> CGPoint {
+        let x = min(1, max(0, center.x / image.width))
+        let y = min(1, max(0, center.y / image.height))
+        switch rotation {
+        case 0: return CGPoint(x: x, y: y)
+        case 180: return CGPoint(x: 1 - x, y: 1 - y)
+        case 270: return CGPoint(x: 1 - y, y: x)
+        default: return CGPoint(x: y, y: 1 - x)
         }
-        
-        if zoomFactor >= minZoomFactor {
-            triggers.append("zoom")
+    }
+}
+
+/// Positive votes must be adjacent, fresh and spatially consistent.
+nonisolated struct ConfirmationVotes {
+    private var prior: (id: UUID, box: CGRect, time: TimeInterval)?
+    mutating func reset() { prior = nil }
+
+    mutating func push(id: UUID, box: CGRect, positive: Bool, time: TimeInterval) -> Bool {
+        guard positive else {
+            reset()
+            return false
         }
-        
-        if isApproaching {
-            triggers.append("approaching")
-        }
-        
-        if target.size.width >= minTargetSize && target.size.height >= minTargetSize {
-            triggers.append("size")
-        }
-        
-        return triggers
+        defer { prior = (id, box, time) }
+        guard let prior, prior.id == id, time > prior.time, time - prior.time <= 1.25 else { return false }
+        return hypot(box.midX - prior.box.midX, box.midY - prior.box.midY)
+            <= max(8, min(30, max(box.width, box.height) * 0.55))
     }
 }

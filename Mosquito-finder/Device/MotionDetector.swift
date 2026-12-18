@@ -40,11 +40,25 @@ class MotionDetector: ObservableObject {
     
     /// 开始监测
     func start() {
-        guard motionManager.isAccelerometerAvailable, !isRunning else { return }
+        guard !isRunning else { return }
+        if motionManager.isDeviceMotionAvailable {
+            motionManager.deviceMotionUpdateInterval = 0.1
+            motionManager.startDeviceMotionUpdates(to: .main) { [weak self] reading, _ in
+                guard let self, self.isRunning, let reading else { return }
+                let a = reading.userAcceleration
+                let r = reading.rotationRate
+                self.isApproaching = a.z < -0.075
+                self.isShaking = max(abs(r.x),abs(r.y),abs(r.z)) > 0.65 ||
+                    max(abs(a.x),abs(a.y),abs(a.z)) > 0.28
+            }
+            isRunning = true
+            return
+        }
+        guard motionManager.isAccelerometerAvailable else { return }
         
         motionManager.accelerometerUpdateInterval = 0.1  // 10Hz
         motionManager.startAccelerometerUpdates(to: .main) { [weak self] data, error in
-            guard let self = self, let data = data else { return }
+            guard let self = self, self.isRunning, let data = data else { return }
             
             // 保存当前平滑値
             let prev = self.smoothedAcceleration
@@ -76,6 +90,7 @@ class MotionDetector: ObservableObject {
     func stop() {
         guard isRunning else { return }
         
+        motionManager.stopDeviceMotionUpdates()
         motionManager.stopAccelerometerUpdates()
         isRunning = false
         isApproaching = false

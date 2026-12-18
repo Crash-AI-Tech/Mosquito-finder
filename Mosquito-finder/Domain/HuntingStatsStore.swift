@@ -24,6 +24,7 @@ struct HuntSessionRecord: Identifiable, Codable {
 }
 
 struct MosquitoHitRecord: Identifiable, Codable {
+    var byUser: Bool? = nil
     let id: UUID
     let timestamp: Date
     let confidence: Float
@@ -89,6 +90,7 @@ final class HuntingStatsStore: ObservableObject {
     func recordMosquito(confidence: Float, modelMode: RuntimeModelMode) {
         activeBestConfidence = max(activeBestConfidence, confidence)
         let hit = MosquitoHitRecord(
+            byUser: true,
             id: UUID(),
             timestamp: Date(),
             confidence: confidence,

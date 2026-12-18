@@ -1,61 +1,25 @@
-# Mosquito Finder 本地测试说明
+# 猎蚊者 · iPhone 第一轮测试
 
-这份说明用于真机录屏验收。当前推荐链路是 `D-FINE Detector`，不要再使用早期“手画黑点作弊测试”的说明。
+在 Xcode 打开本目录的 `Mosquito-finder.xcodeproj`，使用 `codex/mosquito-precision` 分支，选择共享方案 `Mosquito-FieldTest` 和自己的 iPhone，按 ⌘R。沿用原有 Team、Bundle ID 及自动签名。若 Xcode 没有匹配的开发签名，请在 Xcode 的 Accounts 确认有该团队开发权限，并在 Signing & Capabilities 查看状态。不需要删除旧数据。这个方案用 Release 配置运行，适合看帧率与发热。原 Mosquito-finder 方案仍可用于调试。
 
-## 1. 拉取和运行
+## 先做五项检查
 
-```bash
-cd /Users/nsaviour/Desktop/workplace/codeProject/Mosquito-finder
-git pull origin main
-open Mosquito-finder.xcodeproj
-```
+1. 首次授权后应直接取景。已授权则跳过介绍。暗处观察补光，也可用左上角手动开关。设置里可以关掉自动补光和震动。
+2. 从浅色墙面开始，先在 30～50 厘米、1× 下缓慢扫过停着的真蚊，黄圈出现后移至中央，稳住约两秒。黄圈只表示可疑点。若太小就靠近，或试 1.5× 与 2×。再退到 1 米重复。无须改高级参数。
+3. 自动定格应显示「疑似蚊子」。核对全景的圈与放大图是否对应实际位置。未自动定格时可以按底部圆键检查，手动定格单独记。只有点「找到了」才记入历史。错报点「不是蚊子」，不确定点「没看清」。上次位置为静帧参考图，不会贴在新的实景上。点击缩略图放大查看，历史页可清除。图像只在内存中保留，退出进程即失效。
+4. 把手机固定在支架上，切换右下角固定监测。背景稳定后再观察运动。飞出或消失不应报落点。运动停止且出现新暗点才提示「可能落点」，点「带着位置去近拍」应回到手持，并显示参考图。移机、灯光变化和晃动后检查能否重新校准。
+5. 在无蚊场景扫描墙钉、污点、阴影、接缝、窗帘及其他小飞虫。每段 60 秒，分开记录误引导和错误自动定格。再检查横竖屏切换、进后台返回、打开设置后返回，确保相机恢复且位置不漂移。
 
-在 Xcode 中选择你的 iPhone，确认 `Signing & Capabilities` 使用自己的开发者账号，然后 `Cmd + R` 运行。
+## 最有用的反馈
 
-如果你之前装过旧版本，建议先在 iPhone 上删除旧 App，再重新运行，避免旧的本地参数残留。
+设置 → 显示检测数据。手持模式依次显示候选数、处理耗时和最近一帧复核分数，横线表示这一帧没有完成分类。只在需要时开启。不要用屏幕翻拍或打印图的效果替代真实定位结果。
 
-## 2. 推荐模型和参数
+| 机型与系统 | 模式与背景 | 距离 / 倍率 / 补光 | 黄圈是否跟对 | 自动定格或手动 | 放下手机后能否指出 | 耗时 | 误报 / 偏移方向 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | | |
 
-进入 App 的 `Settings`，选择：
+若有足够场景，建议同机同光线和系统相机对照，用不了解初始位置的观察者交叉测试。每次限时 60 秒，指到目标 3 厘米内才算成功。目标移动则重测。30 个有蚊场景初筛目标为至少成功 21 次并比系统相机多 6 次。另做 30 个无蚊场景，错误自动定格不超过 1 次。以上为待测目标。
 
-- `Runtime Model`: `D-FINE Detector`
-- 点击 `D-FINE Detector Preset`
-- `Stage 2 Confidence`: `0.50`
-- `Min Zoom`: `1.0x`
-- `Center Region`: `0.50`
-- `Min Target Size`: `8px`
-- `Stable Frames`: `2`
-- `Stage 1 Max Candidates`: `8`
-- `Stage 1 Contrast`: `0.06`
+## 开发回归
 
-代码会在首次进入 D-FINE 模式时自动写入这组参数；手动检查一遍即可。
-
-## 3. 录屏用测试图片
-
-优先使用当前 D-FINE 训练/验证集中置信度最高的正样本。把图片在 Mac 屏幕上打开，iPhone 摄像头正对屏幕拍摄。
-
-推荐顺序：
-
-1. `data/detector/generated_dfine/reality2017/reality2017_00237.jpg`
-2. `data/detector/generated_dfine/reality2017/reality2017_00363.jpg`
-3. `data/detector/generated_dfine/reality2017/reality2017_00525.jpg`
-4. `data/detector/generated_dfine/val2017/val2017_00182.jpg`
-5. `data/detector/generated_dfine/val2017/val2017_00163.jpg`
-
-离线 CoreML 验证分数：
-
-- `reality2017_00237.jpg`: `0.9067`
-- `reality2017_00363.jpg`: `0.8984`
-- `reality2017_00525.jpg`: `0.8955`
-- `val2017_00182.jpg`: `0.9014`
-- `val2017_00163.jpg`: `0.8989`
-
-## 4. 拍摄方式
-
-- 图片尽量充满取景画面，但不要糊焦。
-- iPhone 正对屏幕，不要斜拍。
-- 关闭屏幕反光，避免强摩尔纹。
-- 保持 1-2 秒稳定，不要快速扫动。
-- 不需要手动画黑点，当前模型不是按纯黑点测试优化的。
-
-如果仍然没有触发，先到 `Settings` 再点一次 `D-FINE Detector Preset`，然后退出 App 重进。
+在仓库根目录运行 `zsh tests/run_scan_regression.sh`。覆盖触发、裁剪、坐标与焦点、跨帧复核、实心点、跳帧与残留轨迹，并运行固定监测的停留和消失对照。脚本不需要摄像头。模拟器调试版的「体验操作」只展示流程，不经过模型，真机和发布版均无此入口。

@@ -1,462 +1,246 @@
-//
-//  TargetCoordinator.swift
-//  Mosquito-finder
-//
-//  目标协调器 - 协调 Stage 1、Tracker、Stage 2 的工作
-//
-
-import Foundation
-import Combine
-import UIKit
-import CoreVideo
 import CoreGraphics
+import CoreImage
+import CoreVideo
+import Foundation
 
-/// 目标协调器
-/// 负责协调各视觉组件的工作流程
-class TargetCoordinator: ObservableObject {
-    
-    // MARK: - Published Properties
-    
-    @Published var suspectRegions: [SuspectRegion] = []
-    @Published var trackedTargets: [TrackedTarget] = []
-    @Published var currentClassification: ClassificationResult?
-    @Published var isStage2Active = false
-    @Published var activeStage2Target: TrackedTarget?
-    @Published var guidanceState: GuidanceState = .scanning
-    @Published var guidanceTarget: TrackedTarget?
-    @Published var diagnostics = VisionDiagnostics()
-    
-    // MARK: - Dependencies
-    
-    let candidateSearchEngine: CandidateSearchEngine
-    let objectTracker: ObjectTracker
-    let stage2Classifier: Stage2Classifier
-    var triggerEvaluator: TriggerEvaluator
-    
-    // MARK: - Configuration
-    
-    /// 屏幕尺寸，由调用者设置
-    var screenSize: CGSize = CGSize(width: 390, height: 844)  // 默认值，运行时会更新
+nonisolated enum ScanMode: String, Identifiable {
+    case handheld, fixed
+    var id: String { rawValue }
+}
 
-    /// 是否暂停处理（发现蚊子后暂停）
-    var isPaused: Bool = false
-    
-    // MARK: - Private Properties
-    
-    private var cancellables = Set<AnyCancellable>()
-    private var lastStage2Time: Date?
-    private var stage2Cooldown: TimeInterval = 0.5  // Stage 2 最小间隔
-    private var lockedGuidanceTargetID: UUID?
-    private var guidanceLockExpiresAt = Date.distantPast
-    private let guidanceLockDuration: TimeInterval = 1.55
-    private let guidanceSwitchScoreMargin = 0.32
-    private let guidanceWarmupFrames = 2
-    private var suppressedGuidanceRegions: [SuppressedGuidanceRegion] = []
-    private let negativeSuppressionDuration: TimeInterval = 3.0
-    
-    // MARK: - Init
-    
-    init() {
-        self.candidateSearchEngine = CandidateSearchEngine()
-        self.objectTracker = ObjectTracker()
-        self.stage2Classifier = Stage2Classifier()
-        self.triggerEvaluator = TriggerEvaluator(settings: RuntimeDetectionSettings.current)
-        
-        setupBindings()
-    }
-    
-    // MARK: - Public Methods
-    
-    /// 处理新的视频帧
-    func processFrame(_ pixelBuffer: CVPixelBuffer, zoomFactor: CGFloat, isApproaching: Bool) {
-        // 发现蚊子后暂停处理
-        guard !isPaused else { return }
-        applyRuntimeSettings()
-        let stage1StartTime = Date()
+nonisolated struct LocationFrame: Identifiable {
+    let id = UUID()
+    let image: CGImage
+    let box: CGRect
+    var score: Float?
+    var fixed: Bool
+    let timestamp = Date()
+    var size: CGSize { CGSize(width: image.width, height: image.height) }
 
-        // Stage 1: candidate search only. This does not mean "mosquito found".
-        let detections = candidateSearchEngine.search(pixelBuffer: pixelBuffer)
-
-        let stage1ProcessingTime = Date().timeIntervalSince(stage1StartTime)
-        let frameSize = CGSize(
-            width: CVPixelBufferGetWidth(pixelBuffer),
-            height: CVPixelBufferGetHeight(pixelBuffer)
-        )
-        
-        DispatchQueue.main.async {
-            self.suspectRegions = detections
-        }
-        
-        // 更新追踪
-        objectTracker.update(with: detections, in: pixelBuffer)
-
-        let stableTargetCount = objectTracker.stableTargets.count
-        // 关键修复：用缓冲区尺寸（像素坐标）而非屏幕尺寸（点坐标）做中心判断
-        // 屏幕中心约(195,422)pts ≠ 缓冲区中心(540,960)px，混用导致红框始终在左上角
-        let centerTarget = objectTracker.getTargetNearCenter(screenSize: frameSize)
-        let centerTargetDistance = centerTarget.map {
-            triggerEvaluator.distanceToCenter(target: $0, screenSize: frameSize)
-        }
-        let activeTriggers = centerTarget.map {
-            triggerEvaluator.getActiveTriggers(
-                target: $0,
-                zoomFactor: zoomFactor,
-                isApproaching: isApproaching,
-                screenSize: frameSize
-            )
-        } ?? []
-
-        DispatchQueue.main.async {
-            self.diagnostics = VisionDiagnostics(
-                frameSize: frameSize,
-                previewSize: self.screenSize,
-                stage1CandidateCount: detections.count,
-                stableTargetCount: stableTargetCount,
-                stage1ProcessingTime: stage1ProcessingTime,
-                stage2ProcessingTime: self.diagnostics.stage2ProcessingTime,
-                currentZoomFactor: zoomFactor,
-                isApproaching: isApproaching,
-                isStage2Active: self.isStage2Active,
-                centerTargetDistance: centerTargetDistance,
-                activeTriggers: activeTriggers,
-                lastClassification: self.diagnostics.lastClassification,
-                lastUpdated: Date()
-            )
-        }
-
-        updateGuidanceState(
-            detections: detections,
-            frameSize: frameSize,
-            zoomFactor: zoomFactor,
-            isApproaching: isApproaching
-        )
-        
-        // 检查是否需要触发 Stage 2
-        checkStage2Trigger(pixelBuffer: pixelBuffer, frameSize: frameSize, zoomFactor: zoomFactor, isApproaching: isApproaching)
-    }
-
-    func setTransientGuidance(_ state: GuidanceState) {
-        DispatchQueue.main.async {
-            self.guidanceState = state
-        }
-    }
-    
-    /// 手动触发 Stage 2 分类
-    func manualClassify(target: TrackedTarget, in pixelBuffer: CVPixelBuffer) {
-        performStage2Classification(target: target, in: pixelBuffer)
-    }
-    
-    /// 更新目标状态
-    func updateTargetState(_ id: UUID, state: TargetState) {
-        objectTracker.updateTargetState(id, state: state)
-        
-        DispatchQueue.main.async {
-            self.trackedTargets = self.objectTracker.trackedTargets
-        }
-    }
-    
-    /// 移除目标
-    func dismissTarget(_ id: UUID) {
-        objectTracker.removeTarget(id)
-        
-        DispatchQueue.main.async {
-            if self.activeStage2Target?.id == id {
-                self.activeStage2Target = nil
-            }
-            if self.lockedGuidanceTargetID == id {
-                self.lockedGuidanceTargetID = nil
-                self.guidanceLockExpiresAt = .distantPast
-                self.guidanceTarget = nil
-            }
-            self.trackedTargets = self.objectTracker.trackedTargets
-            if self.isStage2Active {
-                self.isStage2Active = false
-            }
-        }
-    }
-    
-    /// 重置所有状态
-    func reset() {
-        isPaused = false
-        objectTracker.reset()
-        
-        DispatchQueue.main.async {
-            self.suspectRegions = []
-            self.trackedTargets = []
-            self.currentClassification = nil
-            self.isStage2Active = false
-            self.activeStage2Target = nil
-            self.guidanceState = .scanning
-            self.guidanceTarget = nil
-        }
-
-        lockedGuidanceTargetID = nil
-        guidanceLockExpiresAt = .distantPast
-        suppressedGuidanceRegions = []
-    }
-    
-    // MARK: - Private Methods
-
-    private func applyRuntimeSettings() {
-        let settings = RuntimeDetectionSettings.current
-        candidateSearchEngine.modelMode = settings.modelMode
-        candidateSearchEngine.maxCandidates = settings.maxStage1Detections
-        // Stage 1 is intentionally high-recall. It emits candidate regions only;
-        // high-resolution Stage 2 crop classification makes the final decision.
-        candidateSearchEngine.detectorCandidateThreshold = settings.modelMode.isDetectorMode
-            ? min(0.24, max(0.08, settings.stage2ConfidenceThreshold * 0.42))
-            : 0.35
-        candidateSearchEngine.detectorNmsIouThreshold = settings.detectorNmsIouThreshold
-        candidateSearchEngine.localContrastThreshold = settings.stage1LocalContrastThreshold
-        candidateSearchEngine.backgroundVarianceThreshold = settings.stage1BackgroundVarianceThreshold
-        candidateSearchEngine.frameInterval = settings.modelMode.isDetectorMode ? 0.16 : 0.11
-        candidateSearchEngine.candidateClassifierEnabled = true
-        candidateSearchEngine.candidateClassifierWeight = settings.modelMode.isDetectorMode ? 0.22 : 0.28
-        objectTracker.requiredStableFrames = settings.stableFrameCount
-        objectTracker.useVisionTracking = !settings.modelMode.isDetectorMode
-        stage2Classifier.apply(settings: settings)
-        triggerEvaluator.apply(settings: settings)
-        stage2Cooldown = settings.stage2Cooldown
-    }
-    
-    private func setupBindings() {
-        // 监听追踪器更新
-        objectTracker.$trackedTargets
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] targets in
-                guard let self = self else { return }
-
-                self.trackedTargets = targets.filter { $0.isStable }
-
-                if let activeID = self.activeStage2Target?.id {
-                    if let refreshedTarget = targets.first(where: { $0.id == activeID }) {
-                        self.activeStage2Target = refreshedTarget
-                    } else if !self.isStage2Active {
-                        self.activeStage2Target = nil
-                    }
-                }
-            }
-            .store(in: &cancellables)
-    }
-    
-    private func checkStage2Trigger(pixelBuffer: CVPixelBuffer, frameSize: CGSize, zoomFactor: CGFloat, isApproaching: Bool) {
-        // 检查冷却时间
-        if let lastTime = lastStage2Time, Date().timeIntervalSince(lastTime) < stage2Cooldown {
-            return
-        }
-
-        // 获取缓冲区中心附近的稳定目标
-        // centerRadius 与 TriggerEvaluator.centerRegionRatio 保持一致，避免漏选
-        let centerRadius = min(frameSize.width, frameSize.height) * CGFloat(triggerEvaluator.centerRegionRatio)
-        guard let centerTarget = objectTracker.getTargetNearCenter(screenSize: frameSize, centerRadius: centerRadius),
-              centerTarget.isStable else {
-            return
-        }
-        
-        // 评估触发条件（使用 frameSize = buffer 像素坐标系）
-        let shouldTrigger = triggerEvaluator.shouldActivateStage2(
-            target: centerTarget,
-            zoomFactor: zoomFactor,
-            isApproaching: isApproaching,
-            screenSize: frameSize
-        )
-        
-        if shouldTrigger {
-            performStage2Classification(target: centerTarget, in: pixelBuffer)
-        }
-    }
-
-    private func performStage2Classification(target: TrackedTarget, in pixelBuffer: CVPixelBuffer) {
-        lastStage2Time = Date()
-        
-        DispatchQueue.main.async {
-            self.isStage2Active = true
-            self.updateTargetState(target.id, state: .engaging)
-            self.activeStage2Target = self.objectTracker.trackedTargets.first(where: { $0.id == target.id }) ?? target
-        }
-        
-        let settings = RuntimeDetectionSettings.current
-        let frameSize = CGSize(
-            width: CVPixelBufferGetWidth(pixelBuffer),
-            height: CVPixelBufferGetHeight(pixelBuffer)
-        )
-        let confirmationRegion = expandedConfirmationRegion(
-            around: target.boundingBox,
-            in: frameSize,
-            mode: settings.modelMode
-        )
-        let result = stage2Classifier.classify(region: confirmationRegion, in: pixelBuffer)
-        
-        DispatchQueue.main.async {
-            self.currentClassification = result
-            self.activeStage2Target = self.objectTracker.trackedTargets.first(where: { $0.id == target.id }) ?? self.activeStage2Target
-            self.guidanceState = result.isMosquito ? .confirmed : .scanning
-
-            var updatedDiagnostics = self.diagnostics
-            updatedDiagnostics.stage2ProcessingTime = result.processingTime
-            updatedDiagnostics.isStage2Active = false
-            updatedDiagnostics.lastClassification = result
-            updatedDiagnostics.lastUpdated = Date()
-            self.diagnostics = updatedDiagnostics
-            
-            // 更新目标状态
-            let newState: TargetState = result.isMosquito ? .confirmed : .dismissed
-            self.updateTargetState(target.id, state: newState)
-            
-            // 如果不是蚊子，延迟移除
-            if !result.isMosquito {
-                let suppressionRect = self.expandedConfirmationRegion(
-                    around: target.boundingBox,
-                    in: frameSize,
-                    mode: settings.modelMode
-                )
-                self.suppressedGuidanceRegions.append(
-                    SuppressedGuidanceRegion(
-                        rect: suppressionRect,
-                        expiresAt: Date().addingTimeInterval(self.negativeSuppressionDuration)
-                    )
-                )
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    self.dismissTarget(target.id)
-                }
-            }
-            
-            self.isStage2Active = false
-        }
-    }
-
-    private func updateGuidanceState(
-        detections: [SuspectRegion],
-        frameSize: CGSize,
-        zoomFactor: CGFloat,
-        isApproaching: Bool
-    ) {
-        let candidate = bestGuidanceTarget(frameSize: frameSize)
-        let nextState: GuidanceState
-
-        if isStage2Active {
-            nextState = .confirming
-        } else if let candidate {
-            let triggers = triggerEvaluator.getActiveTriggers(
-                target: candidate,
-                zoomFactor: zoomFactor,
-                isApproaching: isApproaching,
-                screenSize: frameSize
-            )
-
-            if !candidate.isStable {
-                nextState = .candidateFound
-            } else if !triggers.contains("center") {
-                nextState = .centerCandidate
-            } else if !triggers.contains("zoom") || !triggers.contains("size") {
-                nextState = .zoomIn
-            } else {
-                nextState = .confirming
-            }
-        } else {
-            nextState = detections.isEmpty ? .noSignal : .scanning
-        }
-
-        DispatchQueue.main.async {
-            self.guidanceState = nextState
-            self.guidanceTarget = candidate
-        }
-    }
-
-    private func bestGuidanceTarget(frameSize: CGSize) -> TrackedTarget? {
-        let now = Date()
-        pruneSuppressedGuidanceRegions(now: now)
-
-        let candidates = objectTracker.trackedTargets.filter {
-            $0.state != .dismissed
-                && $0.visibility > 0.15
-                && !$0.isStale
-                && $0.detectedFrameCount >= guidanceWarmupFrames
-                && !isSuppressed($0.boundingBox, now: now)
-        }
-
-        guard !candidates.isEmpty else {
-            lockedGuidanceTargetID = nil
-            guidanceLockExpiresAt = .distantPast
-            return nil
-        }
-
-        let ranked = candidates.sorted {
-            guidanceScore(for: $0, frameSize: frameSize) > guidanceScore(for: $1, frameSize: frameSize)
-        }
-        guard let best = ranked.first else { return nil }
-
-        if let lockedID = lockedGuidanceTargetID,
-           let lockedTarget = candidates.first(where: { $0.id == lockedID }) {
-            let lockedScore = guidanceScore(for: lockedTarget, frameSize: frameSize)
-            let bestScore = guidanceScore(for: best, frameSize: frameSize)
-
-            if now < guidanceLockExpiresAt || bestScore < lockedScore + guidanceSwitchScoreMargin {
-                guidanceLockExpiresAt = now.addingTimeInterval(guidanceLockDuration)
-                return lockedTarget
-            }
-        }
-
-        lockedGuidanceTargetID = best.id
-        guidanceLockExpiresAt = now.addingTimeInterval(guidanceLockDuration)
-        return best
-    }
-
-    private func guidanceScore(for target: TrackedTarget, frameSize: CGSize) -> Double {
-        let frameCenter = CGPoint(x: frameSize.width / 2, y: frameSize.height / 2)
-        let centerDistance = hypot(target.center.x - frameCenter.x, target.center.y - frameCenter.y)
-        let centerRange = max(1, min(frameSize.width, frameSize.height) * 0.72)
-        let centerScore = Double(1.0 - min(1.0, centerDistance / centerRange))
-        let stableProgress = min(1.0, Double(target.detectedFrameCount) / Double(max(1, target.requiredStableFrames + 1)))
-        let freshness = max(0.0, 1.0 - Double(target.framesMissed) / 5.0)
-        let confidence = min(1.0, max(0.0, Double(target.trackingConfidence)))
-        let lockBonus = target.id == lockedGuidanceTargetID ? 0.35 : 0.0
-
-        return confidence * 0.24
-            + centerScore * 0.24
-            + stableProgress * 0.36
-            + freshness * 0.16
-            + lockBonus
-    }
-
-    private func pruneSuppressedGuidanceRegions(now: Date) {
-        suppressedGuidanceRegions.removeAll { $0.expiresAt <= now }
-    }
-
-    private func isSuppressed(_ rect: CGRect, now: Date) -> Bool {
-        pruneSuppressedGuidanceRegions(now: now)
-        return suppressedGuidanceRegions.contains {
-            $0.rect.intersects(rect) || $0.rect.contains(CGPoint(x: rect.midX, y: rect.midY))
-        }
-    }
-
-    private func expandedConfirmationRegion(
-        around box: CGRect,
-        in frameSize: CGSize,
-        mode: RuntimeModelMode
-    ) -> CGRect {
-        let multiplier: CGFloat = mode.isDetectorMode ? 3.8 : 2.8
-        let minSide: CGFloat = mode.isDetectorMode ? 224 : 160
-        let side = max(max(box.width, box.height) * multiplier, minSide)
-        let centered = CGRect(
-            x: box.midX - side / 2,
-            y: box.midY - side / 2,
-            width: side,
-            height: side
-        )
-        return clamp(centered, to: frameSize)
-    }
-
-    private func clamp(_ rect: CGRect, to size: CGSize) -> CGRect {
-        let width = min(rect.width, size.width)
-        let height = min(rect.height, size.height)
-        let x = min(max(rect.origin.x, 0), max(0, size.width - width))
-        let y = min(max(rect.origin.y, 0), max(0, size.height - height))
-        return CGRect(x: x, y: y, width: width, height: height)
+    var detail: CGImage? {
+        image.cropping(
+            to: FrameGeometry.square(around: box, side: max(80, max(box.width, box.height) * 2.6), in: size))
     }
 }
 
-private struct SuppressedGuidanceRegion {
-    let rect: CGRect
-    let expiresAt: Date
+nonisolated struct ScanObservation {
+    var imageSize: CGSize = .zero
+    var guidance: GuidanceState = .scanning
+    var target: TrackedTarget?
+    var flight: StationaryDetectorOutput?
+    var location: LocationFrame?
+    var manual = false
+    var classifierUnavailable = false
+    var candidates = 0
+    var processingMS = 0
+    var nearImage: CGImage?
+    var lastScore: Float?
+}
+
+/// Owned exclusively by the camera's serial frame queue.
+nonisolated final class TargetCoordinator {
+    let search = CandidateSearchEngine()
+    private let tracker = ObjectTracker()
+    let classifier: Stage2Classifier
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let trigger: TriggerEvaluator
+    private let settings: RuntimeDetectionSettings
+    private var lockedID: UUID?
+    private var votes = ConfirmationVotes()
+    private var lastFrame: TimeInterval?
+    private var lastVerification = -Double.infinity
+    private var ignored: [(box: CGRect, until: TimeInterval)] = []
+    private var rejections = 0
+    private var bestFrame: (detail: Int, frame: LocationFrame)?
+    private var pendingTarget: TrackedTarget?
+    private var priorZoom: CGFloat?
+    private var unresolvedSince: TimeInterval?
+
+    init(settings: RuntimeDetectionSettings, classifier: Stage2Classifier = Stage2Classifier()) {
+        self.settings = settings
+        self.classifier = classifier
+        trigger = TriggerEvaluator(settings: settings)
+        tracker.requiredStableFrames = settings.stableFrameCount
+        tracker.useVisionTracking = !settings.modelMode.isDetectorMode
+        search.modelMode = settings.modelMode
+        search.maxCandidates = settings.maxStage1Detections
+        search.detectorCandidateThreshold =
+            settings.modelMode.isDetectorMode
+            ? min(0.24, max(0.08, settings.stage2ConfidenceThreshold * 0.42)) : 0.35
+        search.detectorNmsIouThreshold = settings.detectorNmsIouThreshold
+        search.localContrastThreshold = settings.stage1LocalContrastThreshold
+        search.backgroundVarianceThreshold = settings.stage1BackgroundVarianceThreshold
+        search.frameInterval = settings.modelMode.isDetectorMode ? 0.16 : 0.11
+        search.candidateClassifierWeight = settings.modelMode.isDetectorMode ? 0.22 : 0.28
+    }
+
+    private func clearEvidence() {
+        votes.reset()
+        bestFrame = nil
+        rejections = 0
+        unresolvedSince = nil
+        lastVerification = -.infinity
+    }
+
+    func reset() {
+        tracker.reset()
+        search.reset()
+        ignored = []
+        pendingTarget = nil
+        lockedID = nil
+        lastFrame = nil
+        clearEvidence()
+    }
+
+    func ignore(_ box: CGRect, at time: TimeInterval, duration: TimeInterval = 2.5) {
+        let side = max(40, min(110, max(box.width, box.height) * 1.6))
+        ignored.append(
+            (CGRect(x: box.midX - side / 2, y: box.midY - side / 2, width: side, height: side), time + duration))
+        if let lockedID { tracker.removeTarget(lockedID) }
+        lockedID = nil
+        pendingTarget = nil
+        clearEvidence()
+    }
+
+    private func priority(_ t: TrackedTarget, size: CGSize) -> Double {
+        let d = hypot(t.center.x - size.width / 2, t.center.y - size.height / 2)
+        let proximity = 1 - min(1, d / (min(size.width, size.height) * 0.52))
+        return Double(t.trackingConfidence) * 0.40 + proximity * 0.42 + (t.isStable ? 0.18 : 0)
+    }
+
+    private func chooseTarget(size: CGSize, time: TimeInterval) -> TrackedTarget? {
+        ignored.removeAll { $0.until < time }
+        let candidates = tracker.trackedTargets.filter { t in
+            t.framesMissed == 0 && t.detectedFrameCount >= 2 && t.trackingConfidence >= 0.14
+                && !ignored.contains { $0.box.contains(t.center) }
+        }
+        let best = candidates.max { priority($0, size: size) < priority($1, size: size) }
+        if let current = candidates.first(where: { $0.id == lockedID }), let best,
+            priority(best, size: size) < priority(current, size: size) + 0.19
+        {
+            return current
+        }
+        return best
+    }
+
+    private func crop(_ box: CGRect, from buffer: CVPixelBuffer) -> CGImage? {
+        let image = CIImage(cvPixelBuffer: buffer)
+        let rect = CGRect(x: box.minX, y: image.extent.height - box.maxY, width: box.width, height: box.height)
+        return context.createCGImage(image, from: rect)
+    }
+
+    func freeze(_ frame: CVPixelBuffer, box: CGRect, score: Float?, fixed: Bool = false) -> LocationFrame? {
+        let image = CIImage(cvPixelBuffer: frame)
+        guard let cg = context.createCGImage(image, from: image.extent) else { return nil }
+        return LocationFrame(image: cg, box: box, score: score, fixed: fixed)
+    }
+
+    func processFrame(
+        _ buffer: CVPixelBuffer, time: TimeInterval, zoom: CGFloat,
+        approaching: Bool, focusing: Bool, manual: Bool = false
+    ) -> ScanObservation? {
+        if (priorZoom != nil && priorZoom != zoom) || (lastFrame.map { time < $0 || time - $0 > 1.25 } ?? false) {
+            reset()
+        }
+        priorZoom = zoom
+        let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        var result = ScanObservation(imageSize: size)
+        if manual {
+            let box =
+                pendingTarget?.boundingBox
+                ?? CGRect(x: size.width / 2 - 18, y: size.height / 2 - 18, width: 36, height: 36)
+            result.location = freeze(buffer, box: box, score: nil)
+            result.manual = true
+            return result
+        }
+        guard let detections = search.search(pixelBuffer: buffer) else { return nil }
+        lastFrame = time
+        tracker.update(with: detections, in: buffer)
+        result.candidates = detections.count
+        let candidate = chooseTarget(size: size, time: time)
+        if candidate?.id != lockedID { clearEvidence() }
+        lockedID = candidate?.id
+        pendingTarget = candidate
+        guard var target = candidate else {
+            result.guidance = .scanning
+            return result
+        }
+        result.target = target
+        guard target.isStable else {
+            result.guidance = .candidateFound
+            return result
+        }
+        guard trigger.isTargetInCenter(target, screenSize: size) else {
+            clearEvidence()
+            result.guidance = .centerCandidate
+            return result
+        }
+        guard let detail = WallSpotSearch.detail(in: buffer, near: target.boundingBox) else {
+            clearEvidence()
+            result.guidance = .zoomIn
+            ignore(target.boundingBox, at: time, duration: 1.2)
+            return result
+        }
+        if detail.solid && min(detail.box.width, detail.box.height) >= 8 {
+            ignore(target.boundingBox, at: time)
+            result.target = nil
+            result.guidance = .noSignal
+            return result
+        }
+        target.boundingBox = detail.box
+        result.target = target
+        pendingTarget = target
+        let closeBox = FrameGeometry.square(
+            around: detail.box, side: max(80, max(detail.box.width, detail.box.height) * 2.6), in: size)
+        result.nearImage = crop(closeBox, from: buffer)
+        guard !focusing, detail.clear,
+            trigger.shouldActivateStage2(
+                target: target, zoomFactor: zoom, isApproaching: approaching, screenSize: size)
+        else {
+            votes.reset()
+            bestFrame = nil
+            result.guidance = focusing ? .holdStill : .zoomIn
+            if unresolvedSince == nil { unresolvedSince = time }
+            if time - (unresolvedSince ?? time) > 2.8 { ignore(target.boundingBox, at: time) }
+            return result
+        }
+        unresolvedSince = nil
+        result.guidance = .confirming
+        guard time - lastVerification >= min(0.35, settings.stage2Cooldown / 2) else { return result }
+        lastVerification = time
+        guard
+            let match = classifier.verify(
+                box: target.boundingBox, in: buffer, threshold: settings.stage2ConfidenceThreshold)
+        else {
+            clearEvidence()
+            result.classifierUnavailable = true
+            return result
+        }
+        result.lastScore = match.confidence
+        let agrees = votes.push(id: target.id, box: target.boundingBox, positive: match.isMosquito, time: time)
+        if match.isMosquito {
+            rejections = 0
+            if !agrees || detail.edge >= (bestFrame?.detail ?? 0) {
+                if let frame = freeze(buffer, box: target.boundingBox, score: match.confidence) {
+                    bestFrame = (detail.edge, frame)
+                } else if !agrees {
+                    bestFrame = nil
+                }
+            }
+            if agrees, let bestFrame {
+                result.location = bestFrame.frame
+                result.guidance = .confirmed
+            }
+        } else {
+            bestFrame = nil
+            rejections += 1
+            if rejections >= 2 {
+                ignore(target.boundingBox, at: time)
+                result.target = nil
+                result.nearImage = nil
+                result.guidance = .noSignal
+            }
+        }
+        return result
+    }
 }

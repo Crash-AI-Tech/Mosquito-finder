@@ -4,7 +4,7 @@ import Foundation
 
 /// Fixed-camera Stage 1 detector. It finds and tracks small moving regions; it
 /// deliberately does not claim that a moving region is a mosquito.
-final class StationaryFlightDetector {
+nonisolated final class StationaryFlightDetector {
     var calibrationFrameCount = 24
     var minimumFrameInterval: TimeInterval = 1.0 / 45.0
     var maximumTracks = 12
@@ -146,7 +146,8 @@ final class StationaryFlightDetector {
         let landingCandidate = updateTracks(
             with: motionRegions,
             timestamp: timestamp,
-            frameSize: frameSize
+            frameSize: frameSize,
+            samples: samples, shift: globalChange, threshold: threshold
         )
 
         // A moving foreground pixel is updated very slowly so a stopped insect
@@ -321,7 +322,7 @@ final class StationaryFlightDetector {
     private func updateTracks(
         with regions: [MotionRegion],
         timestamp: TimeInterval,
-        frameSize: CGSize
+        frameSize: CGSize, samples: [Float], shift: Float, threshold: Float
     ) -> LandingCandidate? {
         var matchedTrackIDs = Set<UUID>()
         var matchedRegionIndices = Set<Int>()
@@ -375,15 +376,44 @@ final class StationaryFlightDetector {
                 && snapshot.center.y > edgeMargin
                 && snapshot.center.y < frameSize.height - edgeMargin
 
+            // A lost track alone can mean defocus, an occlusion or departure.
+            // Require a newly dark, stationary cluster in the calibrated background.
+            guard tracks[index].misses > 0 else { continue }
+            let center = tracks[index].center
+            let cx = Int(center.x) / samplingStep, cy = Int(center.y) / samplingStep
+            let radius = max(3, 12 / samplingStep)
+            var sumX = 0, sumY = 0, count = 0
+            for y in max(0,cy-radius)...min(gridHeight-1,cy+radius) {
+                for x in max(0,cx-radius)...min(gridWidth-1,cx+radius) {
+                    let i = y * gridWidth + x
+                    if background[i] + shift - samples[i] > threshold,
+                       abs(samples[i] - previous[i]) < threshold * 0.6 {
+                        count += 1
+                        sumX += x
+                        sumY += y
+                    }
+                }
+            }
+            guard count >= 2, count < (radius*2+1)*(radius*2+1)/2 else {
+                tracks[index].restingFrames = 0
+                continue
+            }
+            let spot = CGPoint(x: (CGFloat(sumX)/CGFloat(count)+0.5)*CGFloat(samplingStep),
+                               y: (CGFloat(sumY)/CGFloat(count)+0.5)*CGFloat(samplingStep))
+            let old = tracks[index].restingPoint
+            let sameSpot = hypot(spot.x-old.x,spot.y-old.y) <= CGFloat(samplingStep*2)
+            tracks[index].restingFrames = sameSpot ? tracks[index].restingFrames+1 : 1
+            tracks[index].restingPoint = spot
             if snapshot.isFlightLike,
-               tracks[index].misses == 5,
+               tracks[index].restingFrames >= 3,
+               tracks[index].misses >= 5,
                !tracks[index].didEmitLanding,
                isAwayFromEdge {
                 tracks[index].didEmitLanding = true
                 let side = max(120, min(frameSize.width, frameSize.height) * 0.13)
                 let landingRect = CGRect(
-                    x: snapshot.center.x - side / 2,
-                    y: snapshot.center.y - side / 2,
+                    x: spot.x - side / 2,
+                    y: spot.y - side / 2,
                     width: side,
                     height: side
                 ).intersection(CGRect(origin: .zero, size: frameSize))
@@ -391,7 +421,7 @@ final class StationaryFlightDetector {
                     trackID: snapshot.id,
                     boundingBox: landingRect,
                     confidence: snapshot.confidence,
-                    lastMotionPoint: snapshot.center,
+                    lastMotionPoint: spot,
                     detectedAt: Date()
                 )
                 break
@@ -422,6 +452,7 @@ final class StationaryFlightDetector {
         track.lastTimestamp = timestamp
         track.hits += 1
         track.misses = 0
+        track.restingFrames = 0
         track.history.append(region.center)
         if track.history.count > 32 {
             track.history.removeFirst(track.history.count - 32)
@@ -509,7 +540,7 @@ final class StationaryFlightDetector {
     }
 }
 
-private struct MotionRegion {
+private nonisolated struct MotionRegion {
     var rect: CGRect
     var confidence: Float
 
@@ -518,7 +549,7 @@ private struct MotionRegion {
     }
 }
 
-private struct FlightTrackState {
+private nonisolated struct FlightTrackState {
     let id = UUID()
     var center: CGPoint
     var boundingBox: CGRect
@@ -530,6 +561,8 @@ private struct FlightTrackState {
     var misses = 0
     var totalDistance: CGFloat = 0
     var history: [CGPoint]
+    var restingPoint = CGPoint.zero
+    var restingFrames = 0
     var didEmitLanding = false
 
     init(region: MotionRegion, timestamp: TimeInterval) {

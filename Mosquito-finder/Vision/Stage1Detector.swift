@@ -6,22 +6,21 @@
 //
 
 import Foundation
-import Combine
 import CoreImage
 import CoreVideo
 import CoreML
 import Vision
-import UIKit
+import CoreGraphics
 
 /// Stage 1 雷达检测器
 /// 目标：高召回率，高效低能耗
-class Stage1Detector: ObservableObject {
+nonisolated class Stage1Detector {
     
     // MARK: - Published Properties
     
-    @Published var isProcessing = false
-    @Published var lastProcessingTime: TimeInterval = 0
-    @Published var detectionCount: Int = 0
+    var isProcessing = false
+    var lastProcessingTime: TimeInterval = 0
+    var detectionCount: Int = 0
     
     // MARK: - Configuration
     
@@ -78,18 +77,16 @@ class Stage1Detector: ObservableObject {
         let startTime = now
         
         // 在后台同步记录处理状态 (通过 MainActor 回调)
-        DispatchQueue.main.async { self.isProcessing = true }
+        isProcessing = true
         
         var cachedRegions: [SuspectRegion] = []
         
         defer {
             let duration = Date().timeIntervalSince(startTime)
             let count = cachedRegions.count
-            DispatchQueue.main.async {
-                self.isProcessing = false
-                self.lastProcessingTime = duration
-                self.detectionCount = count
-            }
+            isProcessing = false
+            lastProcessingTime = duration
+            detectionCount = count
             isBusy = false
         }
         

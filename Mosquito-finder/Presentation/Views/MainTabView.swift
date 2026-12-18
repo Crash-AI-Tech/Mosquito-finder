@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct MainTabView: View {
-    @State private var selectedTab = 0
     @AppStorage("appLanguage") private var appLanguage: String = ""
 
     private var currentLocale: Locale {
@@ -15,143 +14,13 @@ struct MainTabView: View {
     }
     
     var body: some View {
-        TabView(selection: $selectedTab) {
-            // Tab 1: 雷达 (主功能)
-            HuntingView()
-                .tabItem {
-                    Image(systemName: "camera.viewfinder")
-                    Text("Radar")
-                }
-                .tag(0)
-            
-            // Tab 2: 战绩
-            TrophyView()
-                .tabItem {
-                    Image(systemName: "target")
-                    Text("Trophy")
-                }
-                .tag(1)
-            
-            // Tab 3: 设置
-            SettingsView()
-                .tabItem {
-                    Image(systemName: "gearshape")
-                    Text("Settings")
-                }
-                .tag(2)
-        }
-        .tint(.red)
-        .preferredColorScheme(.dark)
-        .environment(\.locale, currentLocale)
-    }
-}
-
-struct TrophyView: View {
-    @ObservedObject private var statsStore = HuntingStatsStore.shared
-
-    var body: some View {
-        NavigationView {
-            List {
-                Section {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
-                        statTile(title: "Total Mosquitoes", value: "\(statsStore.snapshot.totalMosquitoes)", tint: .red)
-                        statTile(title: "Total Hunts", value: "\(statsStore.snapshot.sessionCount)", tint: .green)
-                        statTile(title: "Best Confidence", value: percentText(statsStore.snapshot.bestConfidence), tint: .orange)
-                        statTile(title: "Total Time", value: durationText(statsStore.snapshot.totalDuration), tint: .cyan)
-                    }
-                    .padding(.vertical, 8)
-                }
-
-                Section(header: Text("Recent Hunts")) {
-                    if statsStore.sessions.isEmpty {
-                        Text("No records yet. Start hunting!")
-                            .foregroundColor(.gray)
-                            .padding(.vertical, 20)
-                    } else {
-                        ForEach(statsStore.sessions.prefix(12)) { session in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(session.endedAt, style: .date)
-                                    Text(session.endedAt, style: .time)
-                                    Spacer()
-                                    Text("\(session.confirmedMosquitoes)")
-                                        .font(.system(.headline, design: .monospaced))
-                                        .foregroundColor(session.confirmedMosquitoes > 0 ? .red : .gray)
-                                }
-                                HStack(spacing: 10) {
-                                    Text(String(format: NSLocalizedString("%lld suspects", comment: ""), session.suspectsFound))
-                                    Text(durationText(session.duration))
-                                    Text(session.modelMode.localizedDisplayNameKey)
-                                }
-                                .font(.caption)
-                                .foregroundColor(.gray)
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-
-                Section(header: Text("Confirmed Targets")) {
-                    if statsStore.hits.isEmpty {
-                        Text("No confirmed targets yet.")
-                            .foregroundColor(.gray)
-                            .padding(.vertical, 12)
-                    } else {
-                        ForEach(statsStore.hits.prefix(20)) { hit in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(hit.timestamp, style: .date)
-                                    Text(hit.modelMode.localizedDisplayNameKey)
-                                        .font(.caption)
-                                        .foregroundColor(.gray)
-                                }
-                                Spacer()
-                                Text(percentText(hit.confidence))
-                                    .font(.system(.body, design: .monospaced))
-                                    .foregroundColor(.green)
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Trophies")
-        }
-    }
-
-    private func statTile(title: LocalizedStringKey, value: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.caption)
-                .foregroundColor(.gray)
-            Text(value)
-                .font(.system(size: 22, weight: .bold, design: .monospaced))
-                .foregroundColor(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func percentText(_ value: Float) -> String {
-        value > 0 ? String(format: "%.0f%%", value * 100) : "--"
-    }
-
-    private func durationText(_ duration: TimeInterval) -> String {
-        let totalSeconds = Int(duration.rounded())
-        let minutes = totalSeconds / 60
-        let seconds = totalSeconds % 60
-        return String(format: "%02d:%02d", minutes, seconds)
+        HuntingView()
+            .preferredColorScheme(.dark)
+            .environment(\.locale, currentLocale)
     }
 }
 
 struct SettingsView: View {
-    @AppStorage("enableHaptics") private var enableHaptics = true
-    @AppStorage("autoFlashlight") private var autoFlashlight = true
-    @AppStorage("appLanguage") private var appLanguage: String = ""
-    @AppStorage("hasSeenHuntingGuide") private var hasSeenHuntingGuide = false
     @AppStorage("detectionModelMode") private var detectionModelMode = RuntimeModelMode.preferredDefault.rawValue
     @AppStorage("classicDetectionPreset") private var classicDetectionPresetRaw = ClassicDetectionPreset.balanced.rawValue
     @AppStorage("stage2ConfidenceThreshold") private var stage2ConfidenceThreshold = Double(RuntimeDetectionSettings.current.stage2ConfidenceThreshold)
@@ -167,67 +36,17 @@ struct SettingsView: View {
     @State private var showDeveloperLab = false
 
     var body: some View {
-        NavigationView {
-            ScrollView {
-                VStack(spacing: 14) {
-                    detectionProfileSection
-                    huntingExperienceSection
-                    pipelineSection
-                    commonSection
-                    developerLabSection
-                    appSection
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 18)
-            }
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle("Settings")
-            .onAppear {
-                validateSelectedModel()
-            }
+        ScrollView {
+            VStack(spacing:14) {
+                detectionProfileSection
+                pipelineSection
+                developerLabSection
+            }.padding()
         }
-    }
-
-    private var huntingExperienceSection: some View {
-        SettingsPanel(title: "Hunting Experience", systemImage: "sparkles") {
-            VStack(spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "figure.walk.motion")
-                        .foregroundColor(.green)
-                        .frame(width: 26)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Guided Search")
-                            .font(.subheadline.weight(.semibold))
-                        Text("The camera now coaches scanning, centering, zooming, and close-up confirmation.")
-                            .font(.caption)
-                            .foregroundColor(.gray)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                }
-                .padding(12)
-                .background(Color.white.opacity(0.055))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                Button {
-                    hasSeenHuntingGuide = false
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "book.closed")
-                            .foregroundColor(.cyan)
-                            .frame(width: 26)
-                        Text("Show guide on next hunt")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Image(systemName: hasSeenHuntingGuide ? "arrow.counterclockwise" : "checkmark.circle.fill")
-                            .foregroundColor(hasSeenHuntingGuide ? .cyan : .green)
-                    }
-                    .padding(12)
-                    .background(Color.white.opacity(0.055))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
+        .navigationTitle("Developer Lab")
+        .onAppear {
+            validateSelectedModel()
+            centerRegionRatio = Double(RuntimeDetectionSettings.current.centerRegionRatio)
         }
     }
 
@@ -371,29 +190,6 @@ struct SettingsView: View {
         }
     }
 
-    private var commonSection: some View {
-        SettingsPanel(title: "Common Controls", systemImage: "slider.horizontal.3") {
-            VStack(spacing: 12) {
-                Toggle(isOn: $autoFlashlight) {
-                    Label("Auto Flashlight", systemImage: "flashlight.on.fill")
-                }
-                .tint(.green)
-
-                Toggle(isOn: $enableHaptics) {
-                    Label("Haptic Feedback", systemImage: "iphone.radiowaves.left.and.right")
-                }
-                .tint(.green)
-
-                Picker("App Language", selection: $appLanguage) {
-                    Text("Follow System").tag("")
-                    Text("English").tag("en")
-                    Text("Simplified Chinese").tag("zh-Hans")
-                }
-                .pickerStyle(.menu)
-            }
-        }
-    }
-
     private var developerLabSection: some View {
         SettingsPanel(title: "Developer Lab", systemImage: "terminal") {
             DisclosureGroup(isExpanded: $showDeveloperLab) {
@@ -488,12 +284,6 @@ struct SettingsView: View {
                 }
             }
             .tint(.green)
-        }
-    }
-
-    private var appSection: some View {
-        SettingsPanel(title: "About", systemImage: "info.circle") {
-            settingsValueRow(title: "Version", value: "1.0.0", systemImage: "app.badge")
         }
     }
 
@@ -895,13 +685,13 @@ private struct TriggerTuningView: View {
                             value: $minZoomFactor,
                             range: 1.0...5.0,
                             format: "%.1fx",
-                            detail: "Required camera zoom before confirmation can fire."
+                            detail: "Zoom needed for small targets. Clear large targets can pass at 1×."
                         )
 
                         SettingSlider(
                             title: "Center Region",
                             value: $centerRegionRatio,
-                            range: 0.15...0.60,
+                            range: 0.08...0.36,
                             format: "%.2f",
                             detail: "Radius relative to the shorter frame edge."
                         )

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
-enum StationaryDetectionPhase: Equatable {
+nonisolated enum StationaryDetectionPhase: Equatable {
     case positioning
     case calibrating
     case monitoring
@@ -77,7 +77,7 @@ enum StationaryDetectionPhase: Equatable {
     }
 }
 
-struct FlightTrackSnapshot: Identifiable, Equatable {
+nonisolated struct FlightTrackSnapshot: Identifiable, Equatable {
     let id: UUID
     var boundingBox: CGRect
     var points: [CGPoint]
@@ -92,7 +92,7 @@ struct FlightTrackSnapshot: Identifiable, Equatable {
     }
 }
 
-struct LandingCandidate: Equatable {
+nonisolated struct LandingCandidate: Equatable {
     let trackID: UUID
     var boundingBox: CGRect
     var confidence: Float
@@ -100,7 +100,7 @@ struct LandingCandidate: Equatable {
     var detectedAt: Date
 }
 
-struct StationaryDetectorDiagnostics: Equatable {
+nonisolated struct StationaryDetectorDiagnostics: Equatable {
     var frameSize: CGSize = .zero
     var calibrationProgress: Double = 0
     var foregroundRegionCount = 0
@@ -117,7 +117,7 @@ struct StationaryDetectorDiagnostics: Equatable {
     }
 }
 
-struct StationaryDetectorOutput {
+nonisolated struct StationaryDetectorOutput {
     var tracks: [FlightTrackSnapshot]
     var primaryTrack: FlightTrackSnapshot?
     var landingCandidate: LandingCandidate?
