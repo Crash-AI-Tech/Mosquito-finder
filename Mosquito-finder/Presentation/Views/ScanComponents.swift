@@ -7,12 +7,6 @@ extension Locale {
     }
 }
 
-extension Color {
-    static let scanMint = Color(red: 0.48, green: 0.96, blue: 0.78)
-    static let scanAmber = Color(red: 1, green: 0.78, blue: 0.33)
-    static let scanInk = Color(red: 0.045, green: 0.069, blue: 0.078)
-}
-
 struct CameraSurface: UIViewRepresentable {
     let camera: CameraController
 
@@ -59,10 +53,10 @@ struct ScanButton: View {
     var action: () -> Void
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 18, weight: .medium))
+            Image(systemName: icon).font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(active ? Color.scanInk : .white)
                 .frame(width: 46, height: 46)
-                .background(active ? Color.scanMint : .black.opacity(0.6), in: Circle())
+                .background(active ? Color.scanYellow : .scanOverlay, in: Circle())
                 .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 1))
         }
         .buttonStyle(.plain).accessibilityLabel(title)
@@ -86,30 +80,36 @@ struct ScanMark: Shape {
 
 struct StatusTag: View {
     let title: String
-    var color = Color.scanMint
-    var symbol = "viewfinder"
+    var highlighted = false
+    var symbol = "magnifyingglass"
     var body: some View {
-        Label(title, systemImage: symbol)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(color).lineLimit(2)
-            .padding(.horizontal, 16).padding(.vertical, 11)
-            .background(.black.opacity(0.72), in: Capsule())
-            .overlay(Capsule().stroke(color.opacity(0.23)))
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundStyle(highlighted ? Color.scanInk : .scanYellow)
+                .accessibilityHidden(true)
+            Text(title).foregroundStyle(highlighted ? Color.scanInk : .white)
+                .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.85)
+        }
+        .font(.subheadline.weight(.semibold))
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .background(highlighted ? Color.scanYellow : .scanOverlay, in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14)))
     }
 }
 
 struct TargetRing: View {
     let box: CGRect
-    var tone = Color.scanAmber
+    var tone = Color.scanYellow
     var miniature = false
     var body: some View {
         let side = miniature ? 15 : max(43, max(box.width, box.height) + 17)
-        Circle().stroke(tone, lineWidth: 2)
+        Circle().stroke(Color.scanInk.opacity(0.9), lineWidth: miniature ? 3.5 : 5)
+            .overlay(Circle().stroke(tone, lineWidth: miniature ? 1.8 : 3))
             .frame(width: side, height: side)
             .overlay(alignment: .top) {
                 if !miniature {
-                    Image(systemName: "arrowtriangle.down.fill").font(.caption).foregroundStyle(tone).offset(
-                        y: -15)
+                    Image(systemName: "arrowtriangle.down.fill").font(.system(size: 10, weight: .black))
+                        .foregroundStyle(tone).padding(5).background(Color.scanInk, in: Circle()).offset(y: -24)
                 }
             }
             .shadow(color: .black.opacity(0.75), radius: 1)
@@ -122,16 +122,25 @@ struct ScanDetail: View {
     let image: CGImage
     var body: some View {
         Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFill()
-            .clipShape(Circle()).overlay(Circle().stroke(.white, lineWidth: 2.5))
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(Color.scanInk, lineWidth: 6))
+            .overlay(Circle().strokeBorder(Color.scanYellow, lineWidth: 3))
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "plus.magnifyingglass").font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.scanInk).padding(6).background(Color.scanYellow, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.scanInk, lineWidth: 1.5))
+            }
             .shadow(color: .black.opacity(0.22), radius: 9, y: 4)
     }
 }
 
 struct PrimaryScanAction: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).foregroundStyle(Color.scanInk)
-            .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 54)
-            .background(Color.scanMint.opacity(configuration.isPressed ? 0.7 : 1), in: Capsule())
+        configuration.label.font(.headline.bold()).foregroundStyle(Color.scanInk)
+            .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 56)
+            .background(
+                Color.scanYellow.opacity(configuration.isPressed ? 0.76 : 1),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
@@ -151,11 +160,11 @@ struct MarkedFrame: View {
                 Image(decorative: frame.image, scale: 1).resizable().scaledToFit()
                     .frame(width: g.size.width, height: g.size.height)
                 TargetRing(
-                    box: rect, tone: inspection == nil ? .scanAmber : .scanMint, miniature: g.size.width < 120)
+                    box: rect, tone: inspection == nil ? .scanYellow : .white, miniature: g.size.width < 120)
                 if inspection != nil {
                     TargetRing(
                         box: FrameGeometry.projected(frame.box, image: frame.size, viewport: g.size, fill: false),
-                        tone: .scanAmber, miniature: true)
+                        tone: .scanYellow, miniature: true)
                 }
                 if g.size.width >= 120, let detail = frame.image.cropping(to: crop) {
                     let side = min(128, min(g.size.width, g.size.height) * 0.34)
@@ -182,6 +191,7 @@ struct MarkedFrame: View {
 }
 
 struct ReviewFrame: View {
+    @Environment(\.verticalSizeClass) private var sizeClass
     @Environment(\.locale) private var l
     let frame: LocationFrame
     var history = false
@@ -189,52 +199,80 @@ struct ReviewFrame: View {
     var closeUp: () -> Void
     var close: () -> Void
     var body: some View {
-        VStack(spacing: 16) {
-            HStack {
-                StatusTag(
-                    title: history
-                        ? l.scan("上次位置", "Last position")
-                        : frame.fixed
-                            ? l.scan("可能落点", "Possible landing")
-                            : frame.score != nil
-                                ? l.scan("疑似蚊子", "Likely mosquito") : l.scan("手动定格", "Still image"),
-                    symbol: "scope")
-                Spacer()
-                Text(frame.timestamp, style: .time).monospacedDigit().font(.subheadline).foregroundStyle(
-                    .secondary)
-                ScanButton(icon: "xmark", title: l.scan("关闭", "Close"), action: close)
-            }
-            MarkedFrame(frame: frame, inspectable: true)
-                .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 22))
-                .clipShape(RoundedRectangle(cornerRadius: 22))
-            if history {
-                Text(l.scan("静帧参考 · 请对照墙面参照物", "Saved view · Match landmarks on the wall"))
-                    .font(.subheadline).foregroundStyle(.secondary)
-            } else if frame.fixed {
-                Button(
-                    l.scan("带着位置去近拍", "Keep this view and scan closer"), systemImage: "viewfinder", action: closeUp
-                )
-                .buttonStyle(PrimaryScanAction())
-                Button(l.scan("继续监测", "Resume monitoring"), action: close).frame(minHeight: 42)
+        Group {
+            if sizeClass == .compact {
+                HStack(spacing: 16) {
+                    image
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            header
+                            actions
+                        }
+                    }.scrollBounceBehavior(.basedOnSize).frame(maxWidth: 325)
+                }
             } else {
-                Text(l.scan("黄圈标出原位置，点按其他位置可放大", "Yellow marks the original spot. Tap anywhere to inspect."))
-                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button(l.scan("找到了", "Found it"), systemImage: "checkmark") { answer(.found) }
-                    .buttonStyle(PrimaryScanAction())
-                HStack(spacing: 24) {
-                    Button(l.scan("不是蚊子", "Not a mosquito")) { answer(.other) }
-                    Divider().frame(height: 16)
-                    Button(l.scan("没看清", "Try again")) { answer(.unsure) }
-                }.font(.subheadline.weight(.medium)).frame(minHeight: 44).foregroundStyle(.white)
+                VStack(spacing: 16) {
+                    header
+                    image
+                    actions
+                }
+                .frame(maxWidth: 670)
             }
-        }.padding(18).frame(maxWidth: 670).background(Color.scanInk)
+        }
+        .padding(18).background(Color.scanInk)
+    }
+
+    private var header: some View {
+        HStack {
+            StatusTag(
+                title: history
+                    ? l.scan("上次位置", "Last position")
+                    : frame.fixed
+                        ? l.scan("可能落点", "Possible landing")
+                        : frame.score != nil
+                            ? l.scan("疑似蚊子", "Likely mosquito") : l.scan("手动定格", "Still image"),
+                highlighted: true, symbol: history ? "clock.arrow.circlepath" : "scope")
+            Spacer()
+            Text(frame.timestamp, style: .time).monospacedDigit().font(.subheadline).foregroundStyle(
+                .secondary)
+            ScanButton(icon: "xmark", title: l.scan("关闭", "Close"), action: close)
+        }
+    }
+
+    private var image: some View {
+        MarkedFrame(frame: frame, inspectable: true)
+            .background(Color.scanPanel, in: RoundedRectangle(cornerRadius: 22))
+            .clipShape(RoundedRectangle(cornerRadius: 22))
+    }
+
+    @ViewBuilder private var actions: some View {
+        if history {
+            Text(l.scan("静帧参考 · 请对照墙面参照物", "Saved view · Match landmarks on the wall"))
+                .font(.subheadline).foregroundStyle(Color.scanSecondary)
+        } else if frame.fixed {
+            Button(
+                l.scan("带着位置去近拍", "Keep this view and scan closer"), systemImage: "viewfinder", action: closeUp
+            )
+            .buttonStyle(PrimaryScanAction())
+            Button(l.scan("继续监测", "Resume monitoring"), action: close).frame(minHeight: 42)
+        } else {
+            Text(l.scan("黄圈标出原位置，点按其他位置可放大", "Yellow marks the original spot. Tap anywhere to inspect."))
+                .font(.subheadline).foregroundStyle(Color.scanSecondary).multilineTextAlignment(.center)
+            Button(l.scan("找到了", "Found it"), systemImage: "checkmark") { answer(.found) }
+                .buttonStyle(PrimaryScanAction())
+            HStack(spacing: 24) {
+                Button(l.scan("不是蚊子", "Not a mosquito")) { answer(.other) }.frame(minHeight: 44)
+                Divider().frame(height: 16)
+                Button(l.scan("没看清", "Try again")) { answer(.unsure) }.frame(minHeight: 44)
+            }.font(.subheadline.weight(.semibold)).frame(minHeight: 44).foregroundStyle(.white)
+        }
     }
 }
 
 #Preview("Scan controls") {
     VStack {
         StatusTag(title: "缓慢扫过浅色墙面")
-        ScanMark().stroke(Color.scanMint, lineWidth: 2).frame(width: 130, height: 130)
+        ScanMark().stroke(Color.scanYellow, lineWidth: 2).frame(width: 130, height: 130)
         Button("开始扫描") {}.buttonStyle(PrimaryScanAction())
     }.padding().background(Color.scanInk)
 }

@@ -28,7 +28,7 @@ struct HuntingView: View {
                 introduction
             }
         }
-        .tint(.scanMint)
+        .tint(.scanYellow)
         .onAppear { vm.enter() }
         .onDisappear { vm.suspend() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
@@ -67,7 +67,11 @@ struct HuntingView: View {
                         }
                     }
                 }
-            }.tint(.scanMint).preferredColorScheme(.dark).presentationDragIndicator(.visible)
+            }
+            .tint(.scanYellow)
+            .preferredColorScheme(.dark)
+            .presentationBackground(Color.scanInk)
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -82,52 +86,53 @@ struct HuntingView: View {
     private var introduction: some View {
         VStack {
             HStack {
-                Label(l.scan("猎蚊者", "Mosquito Finder"), systemImage: "viewfinder")
-                    .font(.headline).foregroundStyle(Color.scanMint)
+                Text(l.scan("猎蚊者", "Mosquito Finder"))
+                    .font(.title2.weight(.heavy)).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundStyle(Color.scanYellow)
                 Spacer()
                 ScanButton(icon: "clock.arrow.circlepath", title: l.scan("历史", "History")) { open(.history) }
                 ScanButton(icon: "gearshape", title: l.scan("设置", "Settings")) { open(.settings) }
             }
             ScrollView {
-                VStack(spacing: 18) {
-                    ZStack {
-                        Circle().fill(
-                            RadialGradient(
-                                colors: [Color.scanMint.opacity(0.16), .clear], center: .center, startRadius: 0,
-                                endRadius: 110))
-                        ScanMark().stroke(Color.scanMint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .frame(width: 155, height: 155)
-                        Image(systemName: vm.status == .denied ? "lock.fill" : "camera.fill")
-                            .font(.system(size: 50, weight: .light)).foregroundStyle(Color.scanMint)
-                    }.frame(height: 220).padding(.top, 24).accessibilityHidden(true)
+                VStack(spacing: 14) {
+                    if sizeClass != .compact { FinderEmblem() }
                     Text(introTitle).font(.title.bold()).multilineTextAlignment(.center)
-                    Text(introText).font(.body).foregroundStyle(.secondary)
+                    Text(introText).font(.body).foregroundStyle(Color.scanSecondary)
                         .multilineTextAlignment(.center).lineSpacing(5).frame(maxWidth: 325)
-                }.frame(maxWidth: .infinity)
+                    if sizeClass == .compact { cameraActions }
+                }
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
             }.scrollBounceBehavior(.basedOnSize)
-            if vm.status == .starting {
-                ProgressView().padding(18)
-            } else {
-                Button {
-                    switch vm.status {
-                    case .denied: if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    case .welcome: Task { await vm.authorize() }
-                    default: vm.enter()
-                    }
-                } label: {
-                    Text(
-                        vm.status == .denied
-                            ? l.scan("前往系统设置", "Open Settings")
-                            : vm.status == .failed ? l.scan("重试", "Try again") : l.scan("打开相机", "Open camera"))
-                }.buttonStyle(PrimaryScanAction()).accessibilityIdentifier("startScan")
-                #if DEBUG && targetEnvironment(simulator)
-                    Button(l.scan("模拟器 · 体验操作", "Simulator · Try controls"), action: vm.demonstrate)
-                        .padding(.vertical, 9)
-                #endif
-            }
-            Label(l.scan("本机识别，画面不上传", "Processed on this device"), systemImage: "lock")
-                .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 9)
-        }.padding(20).frame(maxWidth: 540)
+            if sizeClass != .compact { cameraActions }
+        }.padding(.horizontal, 22).padding(.vertical, 10).frame(maxWidth: 540)
+    }
+
+    @ViewBuilder private var cameraActions: some View {
+        if vm.status == .starting {
+            ProgressView().padding(18)
+        } else {
+            Button {
+                switch vm.status {
+                case .denied: if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                case .welcome: Task { await vm.authorize() }
+                default: vm.enter()
+                }
+            } label: {
+                Label(
+                    vm.status == .denied
+                        ? l.scan("前往系统设置", "Open Settings")
+                        : vm.status == .failed ? l.scan("重试", "Try again") : l.scan("打开相机", "Open camera"),
+                    systemImage: vm.status == .denied
+                        ? "gearshape" : vm.status == .failed ? "arrow.clockwise" : "camera.fill")
+            }.buttonStyle(PrimaryScanAction()).accessibilityIdentifier("startScan")
+            #if DEBUG && targetEnvironment(simulator)
+                Button(l.scan("模拟器 · 体验操作", "Simulator · Try controls"), action: vm.demonstrate)
+                    .padding(.vertical, 9)
+            #endif
+        }
+        Label(l.scan("本机识别，画面不上传", "Processed on this device"), systemImage: "lock")
+            .font(.footnote).foregroundStyle(Color.scanSecondary).padding(.vertical, 9)
     }
 
     private var introTitle: String {
@@ -163,12 +168,22 @@ struct HuntingView: View {
                         }
                     #endif
                     LinearGradient(
-                        colors: [.black.opacity(0.35), .clear, .clear, .black.opacity(0.48)],
-                        startPoint: .top, endPoint: .bottom
+                        stops: [
+                            .init(color: .black.opacity(0.58), location: 0),
+                            .init(color: .clear, location: 0.22),
+                            .init(color: .clear, location: 0.64),
+                            .init(color: .black.opacity(0.88), location: 1),
+                        ], startPoint: .top, endPoint: .bottom
                     ).allowsHitTesting(false)
                     if vm.mode == .handheld {
-                        ScanMark().stroke(.white.opacity(0.85), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .frame(width: 128, height: 128).shadow(radius: 2)
+                        ScanMark().stroke(
+                            Color.scanInk.opacity(0.72), style: StrokeStyle(lineWidth: 5, lineCap: .round)
+                        )
+                        .overlay(
+                            ScanMark().stroke(Color.scanYellow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        )
+                        .frame(width: 128, height: 128)
+                        .allowsHitTesting(false)
                         if let target = vm.observation.target {
                             let rect = FrameGeometry.projected(
                                 target.boundingBox, image: vm.observation.imageSize, viewport: g.size, fill: true)
@@ -179,8 +194,8 @@ struct HuntingView: View {
                                 let theta = atan2(dy, dx)
                                 Image(systemName: "arrow.right").font(.headline)
                                     .rotationEffect(.radians(theta)).padding(9)
-                                    .foregroundStyle(Color.scanAmber).background(
-                                        .black.opacity(0.65), in: Circle()
+                                    .foregroundStyle(Color.scanInk).background(
+                                        Color.scanYellow, in: Circle()
                                     )
                                     .offset(x: cos(theta) * 58, y: sin(theta) * 58)
                             }
@@ -209,10 +224,16 @@ struct HuntingView: View {
                     )
                     .disabled(!vm.hasTorch).opacity(vm.hasTorch ? 1 : 0.5)
                     Spacer()
-                    StatusTag(
-                        title: vm.demo
-                            ? l.scan("模拟演示", "Demo")
-                            : vm.mode == .fixed ? l.scan("固定监测", "Monitor") : l.scan("猎蚊者", "Mosquito Finder"))
+                    HStack(spacing: 8) {
+                        FinderMark(side: 26)
+                        Text(vm.mode == .fixed ? l.scan("固定监测", "Monitor") : l.scan("猎蚊者", "Mosquito Finder"))
+                            .font(.headline.bold()).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.72)
+                        if vm.demo {
+                            Text(l.scan("演示", "DEMO")).font(.caption2.bold()).foregroundStyle(Color.scanYellow)
+                        }
+                    }
+                    .padding(.leading, 8).padding(.trailing, 14).frame(minHeight: 44)
+                    .background(Color.scanOverlay, in: Capsule())
                     Spacer()
                     ScanButton(icon: "gearshape", title: l.scan("设置", "Settings")) { open(.settings) }
                 }
@@ -221,11 +242,11 @@ struct HuntingView: View {
                     Text(
                         "\(o.candidates)  ·  \(o.processingMS) ms  ·  \(o.lastScore.map { String(format:"p %.3f",$0) } ?? "—")  ·  \(o.footprintMiB) MiB"
                     )
-                    .font(.caption.monospaced()).padding(7).background(.black.opacity(0.7), in: Capsule())
+                    .font(.caption.monospaced()).padding(7).background(Color.scanOverlay, in: Capsule())
                 }
                 if vm.observation.reducedLoad {
                     Text(l.scan("内存紧张，已切换轻量扫描", "Low memory · Lightweight scan"))
-                        .font(.caption).padding(7).background(.black.opacity(0.7), in: Capsule())
+                        .font(.caption).padding(7).background(Color.scanOverlay, in: Capsule())
                 }
                 HStack {
                     if let ref = vm.reference {
@@ -236,7 +257,7 @@ struct HuntingView: View {
                                 MarkedFrame(frame: ref).frame(width: 78, height: sizeClass == .compact ? 46 : 96)
                                     .clipped()
                                 Text(l.scan("上次位置", "Last view")).font(.caption.bold()).foregroundStyle(.white)
-                            }.padding(8).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 15))
+                            }.padding(8).background(Color.scanOverlay, in: RoundedRectangle(cornerRadius: 15))
                         }.accessibilityLabel(l.scan("查看上次位置", "Show last position"))
                     }
                     Spacer()
@@ -246,12 +267,36 @@ struct HuntingView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                StatusTag(
-                    title: hint, color: vm.observation.target == nil ? .white : .scanAmber,
-                    symbol: vm.mode == .fixed ? "waveform.path" : vm.observation.guidance.systemImage)
-                controls
-            }.padding(.horizontal, 18).padding(.vertical, 12)
+                if sizeClass == .compact {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            guidance.fixedSize()
+                            if vm.mode == .handheld { zoomSelector }
+                            actionRow.frame(width: 240)
+                        }
+                        HStack {
+                            VStack(spacing: 6) {
+                                guidance
+                                if vm.mode == .handheld { zoomSelector }
+                            }
+                            Spacer(minLength: 8)
+                            actionRow.frame(width: 238)
+                        }
+                    }
+                } else {
+                    guidance
+                    if vm.mode == .handheld { zoomSelector }
+                    actionRow.frame(maxWidth: 450).padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
         }
+    }
+
+    private var guidance: some View {
+        StatusTag(
+            title: hint, highlighted: vm.observation.target != nil,
+            symbol: vm.mode == .fixed ? "waveform.path" : vm.observation.guidance.systemImage)
     }
 
     private var hint: String {
@@ -272,57 +317,51 @@ struct HuntingView: View {
         case .confirming, .confirmed: return l.scan("保持不动，正在复核", "Keep still · Checking")
         case .zoomIn: return l.scan("靠近一点，让目标更清晰", "Move closer for detail")
         case .noSignal: return l.scan("未确认，请继续扫描", "Keep scanning")
-        case .scanning: return l.scan("慢扫浅色墙面，点按可放大定格", "Sweep slowly · Tap to inspect")
+        case .scanning: return l.scan("慢扫浅色墙面，轻点放大", "Sweep slowly · Tap to inspect")
         }
     }
 
-    private var controls: some View {
-        VStack(spacing: 14) {
-            if vm.mode == .handheld {
-                HStack(spacing: 4) {
-                    ForEach([CGFloat(1), 1.5, 2, 3].filter { $0 <= vm.maxZoom }, id: \.self) { value in
-                        let active = abs(vm.zoom - value) < 0.06
-                        Button {
-                            vm.setZoom(value)
-                        } label: {
-                            Text(String(format: "%g×", Double(value))).font(.subheadline.bold().monospacedDigit())
-                                .frame(width: 49, height: 43)
-                                .foregroundStyle(active ? Color.scanInk : .white)
-                                .background(active ? Color.scanMint : .clear, in: Capsule())
-                        }
-                    }
-                }.buttonStyle(.plain).padding(4).background(.black.opacity(0.7), in: Capsule())
+    private var zoomSelector: some View {
+        HStack(spacing: 4) {
+            ForEach([CGFloat(1), 1.5, 2, 3].filter { $0 <= vm.maxZoom }, id: \.self) { value in
+                let active = abs(vm.zoom - value) < 0.06
+                Button {
+                    vm.setZoom(value)
+                } label: {
+                    Text(String(format: "%g×", Double(value))).font(.subheadline.bold().monospacedDigit())
+                        .frame(width: 48, height: 44)
+                        .foregroundStyle(active ? Color.scanInk : .white)
+                        .background(active ? Color.scanYellow : .clear, in: Capsule())
+                }.accessibilityAddTraits(active ? .isSelected : [])
             }
-            HStack {
-                ScanButton(icon: "clock.arrow.circlepath", title: l.scan("历史记录", "History")) { open(.history) }
-                Spacer()
-                if vm.mode == .handheld || vm.demo {
-                    Button(action: vm.freeze) {
-                        Circle().fill(Color.scanMint).frame(width: 62, height: 62)
-                            .overlay(
-                                Image(systemName: "viewfinder").font(.title2.bold()).foregroundStyle(Color.scanInk)
-                            )
-                            .padding(5).overlay(Circle().stroke(.white, lineWidth: 2))
-                    }.buttonStyle(.plain).accessibilityLabel(l.scan("定格位置", "Freeze position"))
-                } else {
-                    Button(l.scan("重新校准", "Recalibrate")) { vm.camera.resume(ignoring: nil) }
-                        .font(.headline).padding().background(.black.opacity(0.68), in: Capsule())
-                }
-                Spacer()
-                let hand = vm.mode == .handheld
-                ScanButton(
-                    icon: hand ? "iphone.gen3.radiowaves.left.and.right" : "hand.raised",
-                    title: hand ? l.scan("固定监测", "Monitor") : l.scan("手持扫描", "Scan")
-                ) {
-                    vm.setMode(hand ? .fixed : .handheld)
-                }.overlay(alignment: .bottom) {
-                    Text(hand ? l.scan("固定监测", "Monitor") : l.scan("手持扫描", "Scan"))
-                        .foregroundStyle(.white).font(.caption2.bold()).fixedSize().offset(y: 18).shadow(radius: 2)
-                        .allowsHitTesting(false)
-                }
-            }.padding(.horizontal, 15).padding(.bottom, 14)
-        }.frame(maxWidth: 490)
+        }.buttonStyle(.plain).padding(4).background(Color.scanOverlay, in: Capsule())
+
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 8) {
+            ScanTool(icon: "clock.arrow.circlepath", label: l.scan("位置记录", "History")) { open(.history) }
+            if vm.mode == .handheld || vm.demo {
+                FinderShutter(compact: sizeClass == .compact, action: vm.freeze)
+            } else {
+                Button {
+                    vm.camera.resume(ignoring: nil)
+                } label: {
+                    Label(l.scan("重新校准", "Recalibrate"), systemImage: "arrow.clockwise")
+                        .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                        .foregroundStyle(Color.scanInk).padding(.horizontal, 12).frame(minHeight: 50)
+                        .background(Color.scanYellow, in: Capsule())
+                }.buttonStyle(.plain)
+            }
+            let hand = vm.mode == .handheld
+            ScanTool(
+                icon: hand ? "waveform.path" : "hand.raised",
+                label: hand ? l.scan("固定监测", "Monitor") : l.scan("手持扫描", "Scan")
+            ) {
+                vm.setMode(hand ? .fixed : .handheld)
+            }
+        }
     }
 }
 
-#Preview { HuntingView() }
+#Preview { HuntingView().preferredColorScheme(.dark) }

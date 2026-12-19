@@ -21,6 +21,7 @@ struct MainTabView: View {
 }
 
 struct SettingsView: View {
+    @Environment(\.locale) private var l
     @AppStorage("detectionModelMode") private var detectionModelMode = RuntimeModelMode.preferredDefault.rawValue
     @AppStorage("classicDetectionPreset") private var classicDetectionPresetRaw = ClassicDetectionPreset.balanced.rawValue
     @AppStorage("stage2ConfidenceThreshold") private var stage2ConfidenceThreshold = Double(RuntimeDetectionSettings.current.stage2ConfidenceThreshold)
@@ -43,7 +44,8 @@ struct SettingsView: View {
                 developerLabSection
             }.padding()
         }
-        .navigationTitle("Developer Lab")
+        .background(Color.scanInk.ignoresSafeArea())
+        .navigationTitle(l.scan("高级识别参数", "Advanced detection"))
         .onAppear {
             validateSelectedModel()
             centerRegionRatio = Double(RuntimeDetectionSettings.current.centerRegionRatio)
@@ -87,34 +89,34 @@ struct SettingsView: View {
                                             .foregroundColor(.black)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(Color.green)
+                                            .background(Color.scanYellow)
                                             .clipShape(Capsule())
                                     }
                                 }
                                 Text(profileSubtitle(for: mode))
                                     .font(.caption)
-                                    .foregroundColor(.gray)
-                                    .lineLimit(2)
+                                    .foregroundColor(.scanSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
 
                             Spacer()
 
                             if selectedModelMode == mode {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
+                                    .foregroundColor(.scanYellow)
                             } else {
                                 Text(profileActionTitle(for: mode))
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(mode.isBundled ? .gray : .orange)
+                                    .foregroundColor(mode.isBundled ? .scanSecondary : .scanYellow)
                             }
                         }
                         .padding(12)
                         .background(profileBackground(for: mode))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .stroke(selectedModelMode == mode ? profileColor(for: mode).opacity(0.8) : Color.white.opacity(0.08), lineWidth: 1)
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .opacity(mode.isBundled && mode.isProductionReady ? 1 : 0.55)
                     }
                     .buttonStyle(.plain)
@@ -132,7 +134,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "slider.horizontal.below.rectangle")
-                    .foregroundColor(.orange)
+                    .foregroundColor(.scanYellow)
                 Text("Classic Parameter Preset")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
@@ -150,23 +152,23 @@ struct SettingsView: View {
 
             Text(selectedClassicPreset.localizedDescriptionKey)
                 .font(.caption)
-                .foregroundColor(.gray)
+                .foregroundColor(.scanSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
-        .background(Color.white.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.scanRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var pipelineSection: some View {
-        SettingsPanel(title: "Current Pipeline", systemImage: "point.3.connected.trianglepath.dotted") {
+        SettingsPanel(title: LocalizedStringKey(l.scan("识别流程", "Detection steps")), systemImage: "point.3.connected.trianglepath.dotted") {
             VStack(spacing: 12) {
                 pipelineStageRow(
                     number: "1",
                     title: "Candidate Generation",
                     value: stage1PipelineName(for: selectedModelMode),
                     detail: stage1PipelineDetail(for: selectedModelMode),
-                    tint: .orange
+                    tint: .scanYellow
                 )
 
                 Divider().overlay(Color.white.opacity(0.08))
@@ -174,17 +176,17 @@ struct SettingsView: View {
                 pipelineStageRow(
                     number: "2",
                     title: "Confirmation",
-                    value: stage2PipelineName(for: selectedModelMode),
-                    detail: stage2PipelineDetail(for: selectedModelMode),
-                    tint: .green
+                    value: stage2PipelineName,
+                    detail: stage2PipelineDetail,
+                    tint: .scanYellow
                 )
 
                 Divider().overlay(Color.white.opacity(0.08))
 
                 HStack(spacing: 8) {
-                    parameterChip(title: "Confirm", value: percentText(stage2ConfidenceThreshold), tint: .green)
-                    parameterChip(title: "Stable", value: "\(stableFrameCount)f", tint: .cyan)
-                    parameterChip(title: "Candidates", value: "\(maxStage1Detections)", tint: .orange)
+                    parameterChip(title: "Confirm", value: percentText(stage2ConfidenceThreshold), tint: .scanYellow)
+                    parameterChip(title: "Stable", value: "\(stableFrameCount)f", tint: .white)
+                    parameterChip(title: "Candidates", value: "\(maxStage1Detections)", tint: .scanYellow)
                 }
             }
         }
@@ -207,13 +209,12 @@ struct SettingsView: View {
                             title: "Stage 1 Search",
                             subtitle: stage1PipelineName(for: selectedModelMode),
                             systemImage: "viewfinder",
-                            tint: .orange
+                            tint: .scanYellow
                         )
                     }
 
                     NavigationLink {
                         Stage2TuningView(
-                            mode: selectedModelMode,
                             stage2ConfidenceThreshold: $stage2ConfidenceThreshold,
                             stableFrameCount: $stableFrameCount,
                             stage2Cooldown: $stage2Cooldown
@@ -221,9 +222,9 @@ struct SettingsView: View {
                     } label: {
                         tuningRow(
                             title: "Stage 2 Confirmation",
-                            subtitle: stage2PipelineName(for: selectedModelMode),
+                            subtitle: stage2PipelineName,
                             systemImage: "checkmark.seal",
-                            tint: .green
+                            tint: .scanYellow
                         )
                     }
 
@@ -238,7 +239,7 @@ struct SettingsView: View {
                             title: "Guidance Gates",
                             subtitle: "Center, zoom, and target size",
                             systemImage: "dot.scope",
-                            tint: .cyan
+                            tint: .white
                         )
                     }
 
@@ -261,7 +262,7 @@ struct SettingsView: View {
                             title: "Diagnostics",
                             subtitle: "Runtime values and model inventory",
                             systemImage: "waveform.path.ecg",
-                            tint: .purple
+                            tint: .scanYellow
                         )
                     }
 
@@ -280,10 +281,10 @@ struct SettingsView: View {
                         .font(.subheadline.weight(.semibold))
                     Text("Use this only when testing model behavior or collecting diagnostics.")
                         .font(.caption)
-                        .foregroundColor(.gray)
+                        .foregroundColor(.scanSecondary)
                 }
             }
-            .tint(.green)
+            .tint(.scanYellow)
         }
     }
 
@@ -345,14 +346,14 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.caption2.weight(.semibold))
-                    .foregroundColor(.gray)
+                    .foregroundColor(.scanSecondary)
                     .textCase(.uppercase)
                 Text(value)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.primary)
                 Text(detail)
                     .font(.caption)
-                    .foregroundColor(.gray)
+                    .foregroundColor(.scanSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -364,7 +365,7 @@ struct SettingsView: View {
         VStack(spacing: 3) {
             Text(title)
                 .font(.caption2.weight(.semibold))
-                .foregroundColor(.gray)
+                .foregroundColor(.scanSecondary)
             Text(value)
                 .font(.system(.caption, design: .monospaced).weight(.bold))
                 .foregroundColor(tint)
@@ -373,8 +374,8 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.scanRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func tuningRow(title: LocalizedStringKey, subtitle: LocalizedStringKey, systemImage: String, tint: Color) -> some View {
@@ -390,29 +391,29 @@ struct SettingsView: View {
                     .foregroundColor(.primary)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundColor(.gray)
+                    .foregroundColor(.scanSecondary)
             }
 
             Spacer()
 
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.bold))
-                .foregroundColor(.gray)
+                .foregroundColor(.scanSecondary)
         }
         .padding(12)
-        .background(Color.white.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.scanRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func settingsValueRow(title: LocalizedStringKey, value: String, systemImage: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
-                .foregroundColor(.gray)
+                .foregroundColor(.scanSecondary)
                 .frame(width: 24)
             Text(title)
             Spacer()
             Text(value)
-                .foregroundColor(.gray)
+                .foregroundColor(.scanSecondary)
                 .font(.system(.footnote, design: .monospaced))
         }
     }
@@ -425,14 +426,11 @@ struct SettingsView: View {
         }
     }
 
-    private func profileSubtitle(for mode: RuntimeModelMode) -> LocalizedStringKey {
+    private func profileSubtitle(for mode: RuntimeModelMode) -> String {
         switch mode {
-        case .detectorDfine:
-            return "D-FINE helps propose candidates; crop confirmation remains mandatory."
-        case .detectorYolox:
-            return "YOLOX helps propose candidates; crop confirmation remains mandatory."
-        case .classic:
-            return "Image processing proposes candidates; crop confirmation remains mandatory."
+        case .detectorDfine: return l.scan("重点查找画面中央的小目标", "Prioritizes small targets near the center")
+        case .detectorYolox: return l.scan("在整幅画面中查找目标", "Searches across the full frame")
+        case .classic: return l.scan("根据墙面明暗差异查找暗点", "Finds dark spots by local contrast")
         }
     }
 
@@ -445,46 +443,38 @@ struct SettingsView: View {
     }
 
     private func profileColor(for mode: RuntimeModelMode) -> Color {
-        switch mode {
-        case .detectorDfine: return .green
-        case .detectorYolox: return .cyan
-        case .classic: return .orange
-        }
+        selectedModelMode == mode ? .scanYellow : .scanSecondary
     }
 
     private func profileBackground(for mode: RuntimeModelMode) -> Color {
-        selectedModelMode == mode ? profileColor(for: mode).opacity(0.15) : Color.white.opacity(0.055)
+        selectedModelMode == mode ? profileColor(for: mode).opacity(0.15) : Color.scanRaised
     }
 
     private func profileActionTitle(for mode: RuntimeModelMode) -> LocalizedStringKey {
-        mode.isBundled ? "Select" : "Missing"
+        mode.isBundled ? "Select" : LocalizedStringKey(l.scan("未安装", "Missing"))
     }
 
     private func stage1PipelineName(for mode: RuntimeModelMode) -> LocalizedStringKey {
         switch mode {
-        case .detectorDfine: return "D-FINE + candidate gate"
-        case .detectorYolox: return "YOLOX + candidate gate"
-        case .classic: return "Heuristics + candidate gate"
+        case .detectorDfine: return LocalizedStringKey(l.scan("D-FINE 与暗点筛选", "D-FINE and dark spots"))
+        case .detectorYolox: return LocalizedStringKey(l.scan("YOLOX 与暗点筛选", "YOLOX and dark spots"))
+        case .classic: return LocalizedStringKey(l.scan("墙面暗点筛选", "Wall contrast"))
         }
     }
 
     private func stage1PipelineDetail(for mode: RuntimeModelMode) -> LocalizedStringKey {
-        switch mode {
-        case .detectorDfine:
-            return "Detector boxes are fused with dark-spot/blob candidates, then reranked and stabilized."
-        case .detectorYolox:
-            return "Detector boxes are fused with dark-spot/blob candidates, then reranked and stabilized."
-        case .classic:
-            return "Dark spots, blobs, and local contrast generate candidates, then the gate model reranks them."
+        if mode == .classic {
+            return LocalizedStringKey(l.scan("按局部对比度找出暗点，优先跟踪稳定的目标。", "Find dark spots by contrast and track stable candidates."))
         }
+        return LocalizedStringKey(l.scan("合并检测框和墙面暗点，优先跟踪稳定的目标。", "Combine detections with dark spots and track stable candidates."))
     }
 
-    private func stage2PipelineName(for mode: RuntimeModelMode) -> LocalizedStringKey {
-        "High-resolution crop confirmation"
+    private var stage2PipelineName: LocalizedStringKey {
+        LocalizedStringKey(l.scan("局部放大复核", "Magnified crop check"))
     }
 
-    private func stage2PipelineDetail(for mode: RuntimeModelMode) -> LocalizedStringKey {
-        "The app focuses/exposes near the stable candidate and classifies an enlarged ROI crop."
+    private var stage2PipelineDetail: LocalizedStringKey {
+        LocalizedStringKey(l.scan("对焦后放大目标细节，连续两次通过复核才会自动定格。", "Check the focused area at several scales. Freeze after two consecutive matches."))
     }
 
     private func percentText(_ value: Double) -> String {
@@ -507,17 +497,17 @@ private struct SettingsPanel<Content: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(title, systemImage: systemImage)
                 .font(.headline.weight(.semibold))
-                .foregroundColor(.primary)
+                .foregroundColor(.scanYellow)
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color.white.opacity(0.075))
+        .background(Color.scanPanel)
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.white.opacity(0.08), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -537,25 +527,26 @@ private struct SettingSlider: View {
                     if let detail {
                         Text(detail)
                             .font(.caption)
-                            .foregroundColor(.gray)
+                            .foregroundColor(.scanSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer()
                 Text(String(format: format, value))
-                    .foregroundColor(.gray)
+                    .foregroundColor(.scanSecondary)
                     .font(.system(.footnote, design: .monospaced))
             }
             Slider(value: $value, in: range)
-                .tint(.green)
+                .tint(.scanYellow)
         }
         .padding(12)
-        .background(Color.white.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.scanRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
 private struct Stage1TuningView: View {
+    @Environment(\.locale) private var l
     let mode: RuntimeModelMode
     @Binding var maxStage1Detections: Int
     @Binding var stage1LocalContrastThreshold: Double
@@ -569,8 +560,8 @@ private struct Stage1TuningView: View {
                     VStack(spacing: 12) {
                         Stepper("Max Candidates: \(maxStage1Detections)", value: $maxStage1Detections, in: 1...16)
                             .padding(12)
-                            .background(Color.white.opacity(0.055))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(Color.scanRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                         if mode.isDetectorMode {
                             SettingSlider(
@@ -604,7 +595,7 @@ private struct Stage1TuningView: View {
             }
             .padding(16)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.scanInk.ignoresSafeArea())
         .navigationTitle("Stage 1")
     }
 
@@ -612,19 +603,19 @@ private struct Stage1TuningView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Candidate Threshold")
                 .font(.subheadline)
-            Text("Derived from Stage 2 confirmation threshold, capped at 0.35.")
+            Text(l.scan("随复核阈值调整，最高为 0.24。", "Based on the confirmation threshold, up to 0.24."))
                 .font(.caption)
-                .foregroundColor(.gray)
+                .foregroundColor(.scanSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color.white.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.scanRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
 private struct Stage2TuningView: View {
-    let mode: RuntimeModelMode
+    @Environment(\.locale) private var l
     @Binding var stage2ConfidenceThreshold: Double
     @Binding var stableFrameCount: Int
     @Binding var stage2Cooldown: Double
@@ -635,7 +626,7 @@ private struct Stage2TuningView: View {
                 SettingsPanel(title: "Stage 2", systemImage: "checkmark.seal") {
                     VStack(spacing: 12) {
                         SettingSlider(
-                            title: mode.isDetectorMode ? "Detector Confirmation" : "CNN Mosquito Probability",
+                            title: LocalizedStringKey(l.scan("蚊子复核阈值", "Mosquito score threshold")),
                             value: $stage2ConfidenceThreshold,
                             range: 0.50...0.99,
                             format: "%.2f",
@@ -644,8 +635,8 @@ private struct Stage2TuningView: View {
 
                         Stepper("Stable Frames: \(stableFrameCount)", value: $stableFrameCount, in: 2...12)
                             .padding(12)
-                            .background(Color.white.opacity(0.055))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(Color.scanRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                         SettingSlider(
                             title: "Cooldown",
@@ -659,18 +650,17 @@ private struct Stage2TuningView: View {
             }
             .padding(16)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.scanInk.ignoresSafeArea())
         .navigationTitle("Stage 2")
     }
 
     private var confidenceDetail: LocalizedStringKey {
-        mode.isDetectorMode
-            ? "Uses the tracked full-frame detector confidence."
-            : "Uses the MosquitoClassifier probability on the target ROI."
+        LocalizedStringKey(l.scan("分类器会复核目标局部画面。连续两次通过才会自动定格。", "Two consecutive crop checks must pass before the frame freezes."))
     }
 }
 
 private struct TriggerTuningView: View {
+    @Environment(\.locale) private var l
     @Binding var minZoomFactor: Double
     @Binding var centerRegionRatio: Double
     @Binding var minTargetSize: Double
@@ -685,7 +675,7 @@ private struct TriggerTuningView: View {
                             value: $minZoomFactor,
                             range: 1.0...5.0,
                             format: "%.1fx",
-                            detail: "Zoom needed for small targets. Clear large targets can pass at 1×."
+                            detail: LocalizedStringKey(l.scan("目标很小时需要放大，清晰的大目标可用 1×。", "Zoom in on small targets. Clear large targets can pass at 1×."))
                         )
 
                         SettingSlider(
@@ -708,12 +698,13 @@ private struct TriggerTuningView: View {
             }
             .padding(16)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.scanInk.ignoresSafeArea())
         .navigationTitle("Trigger Gates")
     }
 }
 
 private struct PipelineDiagnosticsView: View {
+    @Environment(\.locale) private var l
     let mode: RuntimeModelMode
     let stage2ConfidenceThreshold: Double
     let minZoomFactor: Double
@@ -732,7 +723,7 @@ private struct PipelineDiagnosticsView: View {
                 SettingsPanel(title: "Runtime Values", systemImage: "terminal") {
                     VStack(spacing: 10) {
                         diagnosticRow("Mode", mode.displayName)
-                        diagnosticRow("Pipeline", mode.isDetectorMode ? "Detector 2-stage" : "Classic 2-stage")
+                        diagnosticRow(LocalizedStringKey(l.scan("识别流程", "Pipeline")), mode.isDetectorMode ? l.scan("检测与复核", "Detector and verification") : l.scan("经典与复核", "Classic and verification"))
                         diagnosticRow("Stage 2 Threshold", String(format: "%.2f", stage2ConfidenceThreshold))
                         diagnosticRow("Stable Frames", "\(stableFrameCount)")
                         diagnosticRow("Cooldown", String(format: "%.2fs", stage2Cooldown))
@@ -756,14 +747,14 @@ private struct PipelineDiagnosticsView: View {
             }
             .padding(16)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.scanInk.ignoresSafeArea())
         .navigationTitle("Diagnostics")
     }
 
     private func diagnosticRow(_ title: LocalizedStringKey, _ value: String) -> some View {
         HStack {
             Text(title)
-                .foregroundColor(.gray)
+                .foregroundColor(.scanSecondary)
             Spacer()
             Text(value)
                 .font(.system(.footnote, design: .monospaced))
@@ -772,12 +763,13 @@ private struct PipelineDiagnosticsView: View {
         }
         .font(.subheadline)
         .padding(10)
-        .background(Color.white.opacity(0.055))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color.scanRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
 private struct ModelStatusRow: View {
+    @Environment(\.locale) private var l
     let mode: RuntimeModelMode
 
     var body: some View {
@@ -791,7 +783,7 @@ private struct ModelStatusRow: View {
                     .font(.subheadline.weight(.semibold))
                 Text(description)
                     .font(.caption)
-                    .foregroundColor(.gray)
+                    .foregroundColor(.scanSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -810,11 +802,11 @@ private struct ModelStatusRow: View {
     }
 
     private var color: Color {
-        mode.isBundled && mode.isProductionReady ? .green : .orange
+        mode.isBundled && mode.isProductionReady ? .scanYellow : .scanSecondary
     }
 
     private var badge: LocalizedStringKey {
-        if !mode.isBundled { return "Missing" }
+        if !mode.isBundled { return LocalizedStringKey(l.scan("未安装", "Missing")) }
         if mode == .detectorDfine { return "Default" }
         if mode.isProductionReady { return "Installed" }
         return "Needs Training"
@@ -827,7 +819,7 @@ private struct ModelStatusRow: View {
         case .detectorYolox:
             return "Full-frame detector profile with YOLOX NMS tuning."
         case .detectorDfine:
-            return "Recommended full-frame detector and confidence confirmation."
+            return LocalizedStringKey(l.scan("优先扫描中心区域，再复核目标细节。", "Scans the central area and verifies target details."))
         }
     }
 }

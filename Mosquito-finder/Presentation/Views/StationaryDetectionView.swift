@@ -13,10 +13,12 @@ struct FlightTrackOverlay: View {
                     ).origin
                     if i == 0 { trail.move(to: pt) } else { trail.addLine(to: pt) }
                 }
-                context.stroke(trail, with: .color(.scanAmber.opacity(0.8)), lineWidth: 2)
+                context.stroke(trail, with: .color(.black.opacity(0.8)), lineWidth: 4)
+                context.stroke(trail, with: .color(.scanYellow), lineWidth: 2)
                 let rect = FrameGeometry.projected(track.boundingBox, image: image, viewport: size, fill: true)
-                context.stroke(
-                    Path(ellipseIn: rect.insetBy(dx: -10, dy: -10)), with: .color(.scanAmber), lineWidth: 2)
+                let ring = Path(ellipseIn: rect.insetBy(dx: -10, dy: -10))
+                context.stroke(ring, with: .color(.black.opacity(0.8)), lineWidth: 5)
+                context.stroke(ring, with: .color(.scanYellow), lineWidth: 3)
             }
         }.allowsHitTesting(false)
     }
