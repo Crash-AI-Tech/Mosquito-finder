@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import Darwin
 import Foundation
 import QuartzCore
 
@@ -18,7 +19,8 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
     typealias Sink = @MainActor @Sendable (Event) -> Void
 
     let captureSession = AVCaptureSession()
-    private let queue = DispatchQueue(label: "com.mosquitofinder.capture", qos: .userInitiated)
+    private let queue = DispatchQueue(
+        label: "com.mosquitofinder.capture", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private let output = AVCaptureVideoDataOutput()
     private var device: AVCaptureDevice?
     private var processor: TargetCoordinator?
@@ -27,7 +29,15 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
     private var mode = ScanMode.handheld
     private var paused = false
     private var manual = false
+    private var inspection: (point: CGPoint, viewport: CGSize)?
     private var shaking = false
+    private var lastMemoryCheck = -Double.infinity
+    private var footprintMiB = 0
+    private var framesAnalyzed = 0
+    private var cropsScored = 0
+    private var targetsVerified = 0
+    private let reportMemory = ProcessInfo.processInfo.arguments.contains("--scan-metrics")
+    private var pendingPreview = false
     private var approaching = false
     private var lastFocus: CGPoint?
     private var lastFocusTime = -Double.infinity
@@ -41,12 +51,28 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
 
     private func post(_ event: Event) {
         guard let sink else { return }
-        DispatchQueue.main.async { sink(event) }
+        // Drop redundant UI previews if the main thread is busy. A review
+        // image or a session event must always be delivered.
+        if case .observation(let value) = event, value.location == nil {
+            guard !pendingPreview else { return }
+            pendingPreview = true
+            DispatchQueue.main.async { [weak self] in
+                sink(event)
+                self?.queue.async { [weak self] in self?.pendingPreview = false }
+            }
+        } else {
+            DispatchQueue.main.async { sink(event) }
+        }
     }
 
     func start(mode: ScanMode, settings: RuntimeDetectionSettings, autoLight: Bool, sink: @escaping Sink) {
         queue.async { [self] in
             self.sink = sink
+            inspection = nil
+            framesAnalyzed = 0
+            cropsScored = 0
+            targetsVerified = 0
+            lastMemoryCheck = -.infinity
             guard configure(mode), let device else {
                 post(.failed)
                 return
@@ -108,6 +134,48 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
 
     func capture() { queue.async { self.manual = true } }
 
+    func inspect(_ point: CGPoint, viewport: CGSize) {
+        queue.async { [self] in
+            guard mode == .handheld, !paused else { return }
+            inspection = (point, viewport)
+            manual = true
+        }
+    }
+
+    func trimMemory() {
+        queue.async { [self] in
+            processor?.trimMemory()
+            resetMonitor()
+        }
+    }
+
+    // Only sample scalar counters. The opt-in field check writes no images,
+    // locations or user data and stops logging after 90 samples.
+    private var samplesLogged = 0
+    private func sampleMemory(at time: TimeInterval, analyzer: TargetCoordinator) {
+        guard time - lastMemoryCheck >= 1 else { return }
+        lastMemoryCheck = time
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let rc = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard rc == KERN_SUCCESS else { return }
+        footprintMiB = Int(info.phys_footprint / 1_048_576)
+        if footprintMiB > 450 && !analyzer.search.reducedLoad {
+            analyzer.trimMemory()
+        }
+        if reportMemory && samplesLogged < 90 {
+            samplesLogged += 1
+            print(
+                "SCAN_METRICS mode=\(mode.rawValue) frames=\(framesAnalyzed) MiB=\(footprintMiB) crops=\(cropsScored) checks=\(targetsVerified) reduced=\(analyzer.search.reducedLoad)"
+            )
+            fflush(stdout)
+        }
+    }
+
     func resume(ignoring box: CGRect?) {
         queue.async { [self] in
             processor?.reset()
@@ -116,6 +184,7 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
                 setTorch(true)
                 restoreLight = false
             }
+            inspection = nil
             if let box { processor?.ignore(box, at: CACurrentMediaTime()) }
             paused = false
             manual = false
@@ -163,6 +232,10 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
         queue.async { [self] in
             guard rotation != degrees else { return }
             rotation = degrees
+            if inspection != nil {
+                inspection = nil
+                manual = false
+            }
             if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(degrees)
             {
                 connection.videoRotationAngle = degrees
@@ -249,11 +322,16 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
         _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        autoreleasepool { processSample(sampleBuffer) }
+    }
+
+    private func processSample(_ sampleBuffer: CMSampleBuffer) {
         guard !paused, let processor, let device, let frame = CMSampleBufferGetImageBuffer(sampleBuffer),
             CACurrentMediaTime() >= settleUntil
         else { return }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let time = timestamp.isFinite ? timestamp : CACurrentMediaTime()
+        sampleMemory(at: time, analyzer: processor)
         if shouldLight && device.hasTorch {
             lightCheckCount += 1
             if device.iso > 350 || CMTimeGetSeconds(device.exposureDuration) > 0.045 { darkFrames += 1 }
@@ -273,7 +351,11 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
         }
         let started = CACurrentMediaTime()
         var observation: ScanObservation?
-        if let monitor {
+        if let tap = inspection {
+            inspection = nil
+            manual = false
+            observation = processor.inspect(frame, at: tap.point, viewport: tap.viewport)
+        } else if let monitor {
             let previous = monitor.locked
             observation = monitor.process(frame, time: time)
             if previous != monitor.locked {
@@ -286,6 +368,13 @@ nonisolated final class CameraController: NSObject, AVCaptureVideoDataOutputSamp
                 approaching: approaching, focusing: device.isAdjustingFocus, manual: manual)
         }
         guard var value = observation else { return }
+        framesAnalyzed += 1
+        if mode == .handheld && !value.manual {
+            cropsScored += processor.search.lastScoredCount
+            if value.lastScore != nil { targetsVerified += 1 }
+        }
+        value.footprintMiB = footprintMiB
+        value.reducedLoad = processor.search.reducedLoad
         manual = false
         if value.location != nil {
             paused = true

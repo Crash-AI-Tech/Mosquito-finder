@@ -1,117 +1,107 @@
-//
-//  CandidateClassifier.swift
-//  Mosquito-finder
-//
-//  Lightweight Stage 1 candidate scorer. This model does not confirm mosquitoes;
-//  it only reranks candidate regions before tracking and guidance.
-//
-
-import Foundation
-import CoreGraphics
+import Accelerate
+import CoreImage
 import CoreML
 import CoreVideo
-import Vision
+import Foundation
 
+/// Each model owns a single fixed-size input. The camera queue is serial and
+/// prediction is synchronous. A model never sees or retains a camera surface.
+nonisolated final class ModelInput {
+    private var buffer: CVPixelBuffer?
+    private var planarContext: CIContext?
+
+    func resize(_ source: CVPixelBuffer, region: CGRect? = nil, side: Int) -> CVPixelBuffer? {
+        let bounds = CGRect(
+            x: 0, y: 0, width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source))
+        let r = (region ?? bounds).integral.intersection(bounds)
+        guard !r.isEmpty, r.width >= 1, r.height >= 1, (1...1024).contains(side) else { return nil }
+        if buffer.map(CVPixelBufferGetWidth) != side {
+            var newBuffer: CVPixelBuffer?
+            let status = CVPixelBufferCreate(
+                nil, side, side, kCVPixelFormatType_32BGRA,
+                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &newBuffer)
+            if status != kCVReturnSuccess {
+                guard
+                    CVPixelBufferCreate(nil, side, side, kCVPixelFormatType_32BGRA, nil, &newBuffer)
+                        == kCVReturnSuccess
+                else { return nil }
+            }
+            buffer = newBuffer
+        }
+        guard let buffer else { return nil }
+        if CVPixelBufferIsPlanar(source) {
+            // Fixed mode uses NV12. It needs one conversion only at a possible landing.
+            if planarContext == nil { planarContext = CIContext(options: [.cacheIntermediates: false]) }
+            let rect = CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height)
+            let image = CIImage(cvPixelBuffer: source).cropped(to: rect)
+                .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+                .transformed(by: CGAffineTransform(scaleX: CGFloat(side) / r.width, y: CGFloat(side) / r.height))
+            planarContext?.render(image, to: buffer)
+            return buffer
+        }
+        guard CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_32BGRA,
+            CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess
+        else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+        guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let sourceBase = CVPixelBufferGetBaseAddress(source),
+            let targetBase = CVPixelBufferGetBaseAddress(buffer)
+        else { return nil }
+        let row = CVPixelBufferGetBytesPerRow(source)
+        var input = vImage_Buffer(
+            data: sourceBase.advanced(by: Int(r.minY) * row + Int(r.minX) * 4),
+            height: vImagePixelCount(r.height), width: vImagePixelCount(r.width), rowBytes: row)
+        var output = vImage_Buffer(
+            data: targetBase, height: vImagePixelCount(side), width: vImagePixelCount(side),
+            rowBytes: CVPixelBufferGetBytesPerRow(buffer))
+        guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError
+        else { return nil }
+        return buffer
+    }
+}
+
+/// The two binary classifiers share the same schema but have different input sizes.
+/// The 96 px model ranks candidates. Only the 64 px classifier can confirm one.
 nonisolated final class CandidateClassifier {
-    private var request: VNCoreMLRequest?
-    private var isModelLoaded = false
+    private let url: URL?
+    private let input = ModelInput()
+    private var model: MLModel?
+    private var retryAfter = Date.distantPast
+
+    init(modelURL: URL? = Bundle.main.url(forResource: "CandidateSearchClassifier", withExtension: "mlmodelc")) {
+        url = modelURL
+    }
+
+    func unload() { model = nil }
 
     func score(region: CGRect, in pixelBuffer: CVPixelBuffer) -> Float? {
-        if !isModelLoaded {
-            loadModel()
-        }
-        guard let request else { return nil }
-
-        let frameWidth = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
-        let frameHeight = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
-        guard frameWidth > 0, frameHeight > 0 else { return nil }
-
-        let roi = normalizedVisionROI(region: region, frameWidth: frameWidth, frameHeight: frameHeight)
-        guard roi.width > 0.001, roi.height > 0.001 else { return nil }
-
-        request.regionOfInterest = roi
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
-        do {
-            try handler.perform([request])
-            return parseCandidateScore(from: request.results)
-        } catch {
-            print("Candidate classifier failed: \(error)")
-            return nil
-        }
-    }
-
-    private func loadModel() {
-        defer { isModelLoaded = request != nil }
-
-        guard let modelURL = Bundle.main.url(forResource: "CandidateSearchClassifier", withExtension: "mlmodelc") else {
-            request = nil
-            return
-        }
-
-        do {
-            let config = MLModelConfiguration()
-            config.computeUnits = .all
-            let model = try MLModel(contentsOf: modelURL, configuration: config)
-            let visionModel = try VNCoreMLModel(for: model)
-            let request = VNCoreMLRequest(model: visionModel)
-            request.imageCropAndScaleOption = .centerCrop
-            self.request = request
-        } catch {
-            print("Candidate classifier load failed: \(error)")
-            request = nil
-        }
-    }
-
-    private func normalizedVisionROI(region: CGRect, frameWidth: CGFloat, frameHeight: CGFloat) -> CGRect {
-        let clamped = region.intersection(CGRect(x: 0, y: 0, width: frameWidth, height: frameHeight))
-        guard !clamped.isNull else { return .zero }
-
-        let nx = clamped.origin.x / frameWidth
-        let nw = clamped.width / frameWidth
-        let nh = clamped.height / frameHeight
-        let ny = 1.0 - (clamped.origin.y / frameHeight) - nh
-
-        return CGRect(
-            x: max(0, min(1 - nw, nx)),
-            y: max(0, min(1 - nh, ny)),
-            width: max(0.001, min(1, nw)),
-            height: max(0.001, min(1, nh))
-        )
-    }
-
-    private func parseCandidateScore(from results: [Any]?) -> Float? {
-        guard let observations = results as? [VNClassificationObservation] else {
-            return nil
-        }
-
-        var candidateScore: Float?
-        for observation in observations {
-            let label = observation.identifier
-                .lowercased()
-                .replacingOccurrences(of: "-", with: "_")
-            if (label.contains("candidate") || label == "mosquito"),
-               !label.contains("not"),
-               !label.contains("negative"),
-               !label.contains("background"),
-               !label.contains("trap") {
-                candidateScore = max(candidateScore ?? 0, observation.confidence)
+        guard let url, Date() >= retryAfter else { return nil }
+        return autoreleasepool {
+            do {
+                if model == nil {
+                    let configuration = MLModelConfiguration()
+                    configuration.computeUnits = .cpuOnly
+                    model = try MLModel(contentsOf: url, configuration: configuration)
+                }
+                guard let model,
+                    let image = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint,
+                    image.pixelsWide == image.pixelsHigh,
+                    let name = model.modelDescription.predictedProbabilitiesName,
+                    let resized = input.resize(pixelBuffer, region: region, side: image.pixelsWide)
+                else { return nil }
+                let data = try MLDictionaryFeatureProvider(dictionary: [
+                    "image": MLFeatureValue(pixelBuffer: resized)
+                ])
+                let prediction = try model.prediction(from: data)
+                guard let score = prediction.featureValue(for: name)?.dictionaryValue["mosquito"]?.floatValue,
+                    score.isFinite, (0...1).contains(score)
+                else { return nil }
+                return score
+            } catch {
+                retryAfter = Date().addingTimeInterval(5)
+                return nil
             }
         }
-
-        if let candidateScore {
-            return candidateScore
-        }
-
-        // Some CoreML classifiers only return the winning label. Treat an
-        // explicit background label as low candidate support.
-        guard let top = observations.first else { return nil }
-        let topLabel = top.identifier.lowercased()
-        if topLabel.contains("not")
-            || topLabel.contains("background")
-            || topLabel.contains("negative")
-            || topLabel.contains("trap") {
-            return max(0, 1 - top.confidence)
-        }
-        return top.confidence
     }
 }

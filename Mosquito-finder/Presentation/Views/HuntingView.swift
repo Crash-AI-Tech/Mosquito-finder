@@ -31,6 +31,11 @@ struct HuntingView: View {
         .tint(.scanMint)
         .onAppear { vm.enter() }
         .onDisappear { vm.suspend() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
+            _ in
+            vm.camera.trimMemory()
+            vm.forgetReference()
+        }
         .onChange(of: phase) { _, p in
             if p == .background { vm.suspend() }
             if p == .active, destination == nil, vm.status != .starting, vm.review == nil { vm.enter() }
@@ -184,6 +189,10 @@ struct HuntingView: View {
                         FlightTrackOverlay(output: flight)
                     }
                 }.frame(width: g.size.width, height: g.size.height).clipped().contentShape(Rectangle())
+                    .onTapGesture { point in
+                        guard vm.mode == .handheld, !vm.demo else { return }
+                        vm.camera.inspect(point, viewport: g.size)
+                    }
                     .gesture(
                         MagnifyGesture().onChanged { value in
                             guard vm.mode == .handheld else { return }
@@ -210,9 +219,13 @@ struct HuntingView: View {
                 if diagnostics && !vm.demo {
                     let o = vm.observation
                     Text(
-                        "\(o.candidates)  ·  \(o.processingMS) ms  ·  \(o.lastScore.map { String(format:"p %.3f",$0) } ?? "—")"
+                        "\(o.candidates)  ·  \(o.processingMS) ms  ·  \(o.lastScore.map { String(format:"p %.3f",$0) } ?? "—")  ·  \(o.footprintMiB) MiB"
                     )
                     .font(.caption.monospaced()).padding(7).background(.black.opacity(0.7), in: Capsule())
+                }
+                if vm.observation.reducedLoad {
+                    Text(l.scan("内存紧张，已切换轻量扫描", "Low memory · Lightweight scan"))
+                        .font(.caption).padding(7).background(.black.opacity(0.7), in: Capsule())
                 }
                 HStack {
                     if let ref = vm.reference {
@@ -259,7 +272,7 @@ struct HuntingView: View {
         case .confirming, .confirmed: return l.scan("保持不动，正在复核", "Keep still · Checking")
         case .zoomIn: return l.scan("靠近一点，让目标更清晰", "Move closer for detail")
         case .noSignal: return l.scan("未确认，请继续扫描", "Keep scanning")
-        case .scanning: return l.scan("缓慢扫过浅色墙面", "Sweep a light wall slowly")
+        case .scanning: return l.scan("慢扫浅色墙面，点按可放大定格", "Sweep slowly · Tap to inspect")
         }
     }
 

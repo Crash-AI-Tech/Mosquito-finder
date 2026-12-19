@@ -27,8 +27,9 @@ struct ScanSettings: View {
                     systemImage: "viewfinder")
                 Label(
                     l.scan(
-                        "靠近后稳住手机。也可以轻点底部圆键，定格查看。",
-                        "Move closer and hold still. Tap the shutter to freeze the view."), systemImage: "scope")
+                        "轻点画面任意位置可定格放大，定格后还能点按其他位置查看。",
+                        "Tap a spot to freeze and magnify it. Tap the frozen image to inspect elsewhere."),
+                    systemImage: "scope")
                 Label(
                     l.scan(
                         "监测飞行时固定手机。可能落点需要近拍核对。",
@@ -47,8 +48,9 @@ struct ScanSettings: View {
             } footer: {
                 Text(
                     l.scan(
-                        "依次显示候选数量、单帧耗时与本次复核的蚊子分数。画面仅保留在本次运行的内存中。",
-                        "Candidate count, processing time and mosquito score. Images stay in memory for this run.")
+                        "依次显示候选数量、单帧耗时、复核分数与内存占用。画面仅保留在本次运行的内存中。",
+                        "Candidate count, processing time, mosquito score and memory use. Images stay in memory for this run."
+                    )
                 )
             }
             LabeledContent(l.scan("版本", "Version"), value: Bundle.main.scanVersion)

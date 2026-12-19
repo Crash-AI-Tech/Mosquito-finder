@@ -139,14 +139,25 @@ struct PrimaryScanAction: ButtonStyle {
 /// absolute coordinate on top of a new camera frame.
 struct MarkedFrame: View {
     let frame: LocationFrame
+    var inspectable = false
+    @State private var inspection: CGRect?
     var body: some View {
         GeometryReader { g in
-            let rect = FrameGeometry.projected(frame.box, image: frame.size, viewport: g.size, fill: false)
+            let box = inspection ?? frame.box
+            let rect = FrameGeometry.projected(box, image: frame.size, viewport: g.size, fill: false)
+            let crop = FrameGeometry.square(
+                around: box, side: max(80, max(box.width, box.height) * 2.6), in: frame.size)
             ZStack {
                 Image(decorative: frame.image, scale: 1).resizable().scaledToFit()
                     .frame(width: g.size.width, height: g.size.height)
-                TargetRing(box: rect, miniature: g.size.width < 120)
-                if g.size.width >= 120, let detail = frame.detail {
+                TargetRing(
+                    box: rect, tone: inspection == nil ? .scanAmber : .scanMint, miniature: g.size.width < 120)
+                if inspection != nil {
+                    TargetRing(
+                        box: FrameGeometry.projected(frame.box, image: frame.size, viewport: g.size, fill: false),
+                        tone: .scanAmber, miniature: true)
+                }
+                if g.size.width >= 120, let detail = frame.image.cropping(to: crop) {
                     let side = min(128, min(g.size.width, g.size.height) * 0.34)
                     ScanDetail(image: detail).frame(width: side, height: side)
                         .position(
@@ -154,6 +165,18 @@ struct MarkedFrame: View {
                             y: rect.midY < g.size.height / 2 ? g.size.height - side * 0.6 : side * 0.6)
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { tap in
+                guard inspectable,
+                    let point = FrameGeometry.imagePoint(
+                        tap, image: frame.size,
+                        viewport: g.size, fill: false)
+                else { return }
+                inspection =
+                    hypot(point.x - frame.box.midX, point.y - frame.box.midY) < 16
+                    ? nil : CGRect(x: point.x - 10, y: point.y - 10, width: 20, height: 20)
+            }
+            .allowsHitTesting(inspectable)
         }
     }
 }
@@ -181,7 +204,7 @@ struct ReviewFrame: View {
                     .secondary)
                 ScanButton(icon: "xmark", title: l.scan("关闭", "Close"), action: close)
             }
-            MarkedFrame(frame: frame)
+            MarkedFrame(frame: frame, inspectable: true)
                 .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 22))
                 .clipShape(RoundedRectangle(cornerRadius: 22))
             if history {
@@ -194,7 +217,7 @@ struct ReviewFrame: View {
                 .buttonStyle(PrimaryScanAction())
                 Button(l.scan("继续监测", "Resume monitoring"), action: close).frame(minHeight: 42)
             } else {
-                Text(l.scan("对照周围的物体，找到圈内的位置", "Use nearby landmarks to find the circled spot"))
+                Text(l.scan("黄圈标出原位置，点按其他位置可放大", "Yellow marks the original spot. Tap anywhere to inspect."))
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button(l.scan("找到了", "Found it"), systemImage: "checkmark") { answer(.found) }
                     .buttonStyle(PrimaryScanAction())

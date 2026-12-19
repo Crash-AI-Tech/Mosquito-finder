@@ -16,11 +16,6 @@ nonisolated struct LocationFrame: Identifiable {
     var fixed: Bool
     let timestamp = Date()
     var size: CGSize { CGSize(width: image.width, height: image.height) }
-
-    var detail: CGImage? {
-        image.cropping(
-            to: FrameGeometry.square(around: box, side: max(80, max(box.width, box.height) * 2.6), in: size))
-    }
 }
 
 nonisolated struct ScanObservation {
@@ -35,6 +30,8 @@ nonisolated struct ScanObservation {
     var processingMS = 0
     var nearImage: CGImage?
     var lastScore: Float?
+    var footprintMiB = 0
+    var reducedLoad = false
 }
 
 /// Owned exclusively by the camera's serial frame queue.
@@ -61,17 +58,23 @@ nonisolated final class TargetCoordinator {
         self.classifier = classifier
         trigger = TriggerEvaluator(settings: settings)
         tracker.requiredStableFrames = settings.stableFrameCount
-        tracker.useVisionTracking = !settings.modelMode.isDetectorMode
+        tracker.useVisionTracking = false
         search.modelMode = settings.modelMode
-        search.maxCandidates = settings.maxStage1Detections
+        search.maxCandidates = min(16, max(1, settings.maxStage1Detections))
         search.detectorCandidateThreshold =
             settings.modelMode.isDetectorMode
             ? min(0.24, max(0.08, settings.stage2ConfidenceThreshold * 0.42)) : 0.35
         search.detectorNmsIouThreshold = settings.detectorNmsIouThreshold
         search.localContrastThreshold = settings.stage1LocalContrastThreshold
         search.backgroundVarianceThreshold = settings.stage1BackgroundVarianceThreshold
-        search.frameInterval = settings.modelMode.isDetectorMode ? 0.16 : 0.11
+        search.frameInterval = settings.modelMode.isDetectorMode ? 0.13 : 0.11
         search.candidateClassifierWeight = settings.modelMode.isDetectorMode ? 0.22 : 0.28
+    }
+
+    func trimMemory() {
+        reset()
+        search.trimMemory()
+        context.clearCaches()
     }
 
     private func clearEvidence() {
@@ -105,7 +108,7 @@ nonisolated final class TargetCoordinator {
     private func priority(_ t: TrackedTarget, size: CGSize) -> Double {
         let d = hypot(t.center.x - size.width / 2, t.center.y - size.height / 2)
         let proximity = 1 - min(1, d / (min(size.width, size.height) * 0.52))
-        return Double(t.trackingConfidence) * 0.40 + proximity * 0.42 + (t.isStable ? 0.18 : 0)
+        return Double(t.trackingConfidence) * 0.36 + proximity * 0.55 + (t.isStable ? 0.18 : 0)
     }
 
     private func chooseTarget(size: CGSize, time: TimeInterval) -> TrackedTarget? {
@@ -116,7 +119,7 @@ nonisolated final class TargetCoordinator {
         }
         let best = candidates.max { priority($0, size: size) < priority($1, size: size) }
         if let current = candidates.first(where: { $0.id == lockedID }), let best,
-            priority(best, size: size) < priority(current, size: size) + 0.19
+            priority(best, size: size) < priority(current, size: size) + 0.09
         {
             return current
         }
@@ -133,6 +136,18 @@ nonisolated final class TargetCoordinator {
         let image = CIImage(cvPixelBuffer: frame)
         guard let cg = context.createCGImage(image, from: image.extent) else { return nil }
         return LocationFrame(image: cg, box: box, score: score, fixed: fixed)
+    }
+
+    /// A user-selected point is an inspection, never an automatic confirmation.
+    func inspect(_ frame: CVPixelBuffer, at tap: CGPoint, viewport: CGSize) -> ScanObservation? {
+        let size = CGSize(width: CVPixelBufferGetWidth(frame), height: CVPixelBufferGetHeight(frame))
+        guard let point = FrameGeometry.imagePoint(tap, image: size, viewport: viewport, fill: true) else {
+            return nil
+        }
+        let box = CGRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24)
+            .intersection(CGRect(origin: .zero, size: size))
+        guard let location = freeze(frame, box: box, score: nil) else { return nil }
+        return ScanObservation(imageSize: size, location: location, manual: true)
     }
 
     func processFrame(
@@ -181,7 +196,7 @@ nonisolated final class TargetCoordinator {
             ignore(target.boundingBox, at: time, duration: 1.2)
             return result
         }
-        if detail.solid && min(detail.box.width, detail.box.height) >= 8 {
+        if detail.straightEdges || (detail.solid && min(detail.box.width, detail.box.height) >= 8) {
             ignore(target.boundingBox, at: time)
             result.target = nil
             result.guidance = .noSignal

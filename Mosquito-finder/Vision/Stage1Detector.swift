@@ -6,10 +6,8 @@
 //
 
 import Foundation
-import CoreImage
 import CoreVideo
 import CoreML
-import Vision
 import CoreGraphics
 
 /// Stage 1 雷达检测器
@@ -53,17 +51,22 @@ nonisolated class Stage1Detector {
     
     // MARK: - Private Properties
     
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false, .priorityRequestLow: true])
+    private let inputBuffer = ModelInput()
     private var lastFrameTime: Date?
     private var isBusy = false
     private var loadedDetectorMode: RuntimeModelMode?
     private var detectorModel: MLModel?
     
+    func unload() {
+        detectorModel = nil
+        loadedDetectorMode = nil
+    }
+
     // MARK: - Public Methods
     
     /// 检测帧中的暗点区域
     func detectDarkSpots(pixelBuffer: CVPixelBuffer) -> [SuspectRegion] {
-        // 1. 严格频率限制
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return [] }
         let now = Date()
         if let last = lastFrameTime, now.timeIntervalSince(last) < frameInterval {
             return []
@@ -99,7 +102,7 @@ nonisolated class Stage1Detector {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return [] }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
@@ -178,8 +181,13 @@ nonisolated class Stage1Detector {
     // MARK: - Full-frame detector path
 
     private func detectWithFullFrameDetector(pixelBuffer: CVPixelBuffer) -> [SuspectRegion]? {
+        let bounds = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        // A small insect can disappear when a 1920 px image is squeezed to 416 px.
+        // Keep the entire wall scan for guidance but use an undistorted center crop
+        // for D-FINE inside the region where the user can actually confirm a find.
+        let region = Self.detectorRegion(bounds: bounds, mode: modelMode)
         guard let model = loadDetectorModel(for: modelMode),
-              let resizedBuffer = resize(pixelBuffer: pixelBuffer, width: 416, height: 416) else {
+              let resizedBuffer = inputBuffer.resize(pixelBuffer, region: region, side: 416) else {
             return nil
         }
 
@@ -188,30 +196,38 @@ nonisolated class Stage1Detector {
                 "images": MLFeatureValue(pixelBuffer: resizedBuffer)
             ])
             let output = try model.prediction(from: input)
-            let imageSize = CGSize(
-                width: CVPixelBufferGetWidth(pixelBuffer),
-                height: CVPixelBufferGetHeight(pixelBuffer)
-            )
-
+            let imageSize = region.size
+            let local: [SuspectRegion]
             switch modelMode {
             case .detectorDfine:
-                return parseDfineDetections(
+                local = parseDfineDetections(
                     scores: output.featureValue(for: "scores")?.multiArrayValue,
                     boxes: output.featureValue(for: "boxes")?.multiArrayValue,
                     imageSize: imageSize
                 )
             case .detectorYolox:
-                return parseYoloxDetections(
+                local = parseYoloxDetections(
                     output: output.featureValue(for: "output")?.multiArrayValue,
                     imageSize: imageSize
                 )
             case .classic:
                 return nil
             }
+            return local.map { detection in
+                var translated = detection
+                translated.boundingBox = detection.boundingBox.offsetBy(dx: region.minX, dy: region.minY)
+                return translated
+            }
         } catch {
             print("Detector Stage 1 检测失败: \(error)")
             return nil
         }
+    }
+
+    static func detectorRegion(bounds: CGRect, mode: RuntimeModelMode) -> CGRect {
+        let short = min(bounds.width, bounds.height)
+        guard mode == .detectorDfine, short >= 832 else { return bounds }
+        return FrameGeometry.square(around: bounds, side: max(512, short * 0.5), in: bounds.size)
     }
 
     private func loadDetectorModel(for mode: RuntimeModelMode) -> MLModel? {
@@ -228,7 +244,7 @@ nonisolated class Stage1Detector {
 
         do {
             let config = MLModelConfiguration()
-            config.computeUnits = .all
+            config.computeUnits = .cpuAndNeuralEngine
             let model = try MLModel(contentsOf: modelURL, configuration: config)
             detectorModel = model
             loadedDetectorMode = mode
@@ -239,32 +255,6 @@ nonisolated class Stage1Detector {
             loadedDetectorMode = nil
             return nil
         }
-    }
-
-    private func resize(pixelBuffer: CVPixelBuffer, width: Int, height: Int) -> CVPixelBuffer? {
-        var resizedBuffer: CVPixelBuffer?
-        let attrs = [
-            kCVPixelBufferCGImageCompatibilityKey: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey: true
-        ] as CFDictionary
-
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            attrs,
-            &resizedBuffer
-        )
-
-        guard status == kCVReturnSuccess, let resizedBuffer else { return nil }
-
-        let image = CIImage(cvPixelBuffer: pixelBuffer)
-        let scaleX = CGFloat(width) / image.extent.width
-        let scaleY = CGFloat(height) / image.extent.height
-        let resizedImage = image.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-        ciContext.render(resizedImage, to: resizedBuffer)
-        return resizedBuffer
     }
 
     private func parseDfineDetections(

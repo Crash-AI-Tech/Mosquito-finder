@@ -25,6 +25,17 @@ nonisolated final class CandidateSearchEngine {
     var detectorNmsIouThreshold: CGFloat = 0.35
     var candidateClassifierEnabled = true
     var candidateClassifierWeight: Float = 0.26
+    private(set) var lastScoredCount = 0
+    private(set) var reducedLoad = false
+
+    func trimMemory() {
+        reducedLoad = true
+        modelScanner.unload()
+        candidateClassifierEnabled = false
+        candidateClassifier.unload()
+        frameInterval = max(frameInterval, 0.22)
+        reset()
+    }
 
     private let modelScanner = Stage1Detector()
     private let candidateClassifier = CandidateClassifier()
@@ -37,12 +48,14 @@ nonisolated final class CandidateSearchEngine {
 
     func reset() {
         lastFrameTime = nil
+        lastScoredCount = 0
         tracks.removeAll()
         previousMotionGrid = nil
     }
 
     // nil means a frame was throttled. Only an evaluated empty frame counts as a miss.
     func search(pixelBuffer: CVPixelBuffer) -> [SuspectRegion]? {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return nil }
         let now = Date()
         if let lastFrameTime, now.timeIntervalSince(lastFrameTime) < frameInterval {
             return nil
@@ -65,7 +78,7 @@ nonisolated final class CandidateSearchEngine {
         }
 
         configureModelScanner()
-        let modelCandidates = modelScanner.detectDarkSpots(pixelBuffer: pixelBuffer)
+        let modelCandidates = reducedLoad ? [] : modelScanner.detectDarkSpots(pixelBuffer: pixelBuffer)
         let traditionalCandidates = findTraditionalCandidates(pixelBuffer: pixelBuffer)
         let rawCandidates = nonMaximumSuppressed(
             modelCandidates + traditionalCandidates,
@@ -73,7 +86,8 @@ nonisolated final class CandidateSearchEngine {
         )
         let scoredCandidates = scoreWithCandidateClassifier(rawCandidates, in: pixelBuffer)
         output = stabilize(scoredCandidates)
-        return Array(output.prefix(maxCandidates))
+        let size = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        return Array(output.sorted { priority($0, size) > priority($1, size) }.prefix(maxCandidates))
     }
 
     private func configureModelScanner() {
@@ -91,7 +105,7 @@ nonisolated final class CandidateSearchEngine {
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 96, height > 96 else { return [] }
 
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return [] }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return [] }
 
@@ -173,25 +187,33 @@ nonisolated final class CandidateSearchEngine {
         ))
         candidates.append(contentsOf: motionCandidates)
 
-        return nonMaximumSuppressed(
-            spatiallyDiverse(candidates.sorted { rankedScore($0) > rankedScore($1) }, imageSize: CGSize(width: width, height: height)),
-            iouThreshold: 0.22
-        )
-        .prefix(maxCandidates * 3)
-        .map { $0 }
+        // Bound the quadratic suppression pass even on curtains and textured walls.
+        let size = CGSize(width: width, height: height)
+        let ranked = candidates.sorted { priority($0, size) > priority($1, size) }
+        let pool = Array(ranked.prefix(maxCandidates * 12))
+        return Array(nonMaximumSuppressed(pool, iouThreshold: 0.22).prefix(maxCandidates * 3))
+    }
+
+    private func priority(_ region: SuspectRegion, _ size: CGSize) -> Float {
+        let distance = hypot(region.center.x - size.width / 2, region.center.y - size.height / 2)
+        let nearby = 1 - min(1, Float(distance / (min(size.width, size.height) * 0.55)))
+        let detector = region.source == .detector ? Float(0.12) : 0
+        return rankedScore(region) + 0.24 * nearby + detector
     }
 
     private func scoreWithCandidateClassifier(_ candidates: [SuspectRegion], in pixelBuffer: CVPixelBuffer) -> [SuspectRegion] {
-        guard candidateClassifierEnabled, !candidates.isEmpty else { return candidates }
-
-        let limited = candidates
-            .sorted { rankedScore($0) > rankedScore($1) }
-            .prefix(max(maxCandidates * 2, maxCandidates + 4))
-
-        return limited.map { candidate in
-            guard let modelScore = candidateClassifier.score(region: expandedClassifierRegion(candidate.boundingBox), in: pixelBuffer) else {
+        lastScoredCount = 0
+        let size = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        let limited = candidates.sorted { priority($0, size) > priority($1, size) }.prefix(maxCandidates + 3)
+        return limited.enumerated().map { index, candidate in
+            // Keep alternatives for tracking even when the inference budget is exhausted.
+            guard candidateClassifierEnabled, index < 4 else { return candidate }
+            let side = max(48, max(candidate.size.width, candidate.size.height) * 1.85)
+            let crop = FrameGeometry.square(around: candidate.boundingBox, side: side, in: size)
+            guard let modelScore = candidateClassifier.score(region: crop, in: pixelBuffer) else {
                 return candidate
             }
+            lastScoredCount += 1
 
             var updated = candidate
             // Do not hard-filter. Offline candidate-crop eval shows high thresholds
@@ -408,47 +430,6 @@ nonisolated final class CandidateSearchEngine {
         return regions
     }
 
-    private func spatiallyDiverse(_ candidates: [SuspectRegion], imageSize: CGSize) -> [SuspectRegion] {
-        guard imageSize.width > 0, imageSize.height > 0, candidates.count > maxCandidates else {
-            return candidates
-        }
-
-        var selected: [SuspectRegion] = []
-        var occupied = Set<String>()
-        let columns: CGFloat = 3
-        let rows: CGFloat = 4
-
-        for candidate in candidates {
-            let column = min(Int(columns - 1), max(0, Int(candidate.center.x / max(1, imageSize.width / columns))))
-            let row = min(Int(rows - 1), max(0, Int(candidate.center.y / max(1, imageSize.height / rows))))
-            let key = "\(column)-\(row)"
-            if !occupied.contains(key) {
-                selected.append(candidate)
-                occupied.insert(key)
-            }
-            if selected.count >= maxCandidates { break }
-        }
-
-        if selected.count < maxCandidates {
-            for candidate in candidates where !selected.contains(candidate) {
-                selected.append(candidate)
-                if selected.count >= maxCandidates { break }
-            }
-        }
-
-        return selected + candidates.filter { !selected.contains($0) }
-    }
-
-    private func expandedClassifierRegion(_ rect: CGRect) -> CGRect {
-        let side = max(max(rect.width, rect.height) * 1.85, 48)
-        return CGRect(
-            x: rect.midX - side / 2,
-            y: rect.midY - side / 2,
-            width: side,
-            height: side
-        )
-    }
-
     private func adaptiveLocalContrastThreshold(frameStats: BrightnessStats) -> Float {
         var threshold = localContrastThreshold
         if frameStats.mean < 0.34 {
@@ -527,7 +508,7 @@ nonisolated final class CandidateSearchEngine {
             return SuspectRegion(
                 boundingBox: track.rect,
                 confidence: score,
-                source: track.hits > 1 ? .fused : track.source,
+                source: track.source,
                 stability: stability
             )
         }

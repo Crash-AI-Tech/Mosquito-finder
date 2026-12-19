@@ -20,7 +20,9 @@ nonisolated struct TriggerEvaluator {
             isTargetInCenter(target, screenSize: screenSize)
         else { return false }
         let side = max(target.size.width, target.size.height)
-        let resolved = side >= max(18, settings.minTargetSize * 1.5)
+        let resolved =
+            side
+            >= (settings.modelMode.isDetectorMode ? settings.minTargetSize : max(18, settings.minTargetSize * 1.5))
         return side >= settings.minTargetSize
             && (resolved || zoomFactor >= settings.minZoomFactor || (isApproaching && side >= 14))
     }
@@ -38,7 +40,11 @@ nonisolated enum FrameGeometry {
         let span = max(box.width, box.height)
         let tight = square(around: box, side: max(48, span * 2.2), in: size)
         let wide = square(around: box, side: max(96, span * 3.6), in: size)
-        return tight == wide ? [tight] : [tight, wide]
+        let context = square(around: box, side: max(160, span * 5), in: size)
+        var crops = [tight]
+        if wide != tight { crops.append(wide) }
+        if context != wide { crops.append(context) }
+        return crops
     }
 
     static func projected(_ rect: CGRect, image: CGSize, viewport: CGSize, fill: Bool) -> CGRect {
@@ -50,6 +56,17 @@ nonisolated enum FrameGeometry {
             CGAffineTransform(
                 a: scale, b: 0, c: 0, d: scale,
                 tx: (viewport.width - image.width * scale) / 2, ty: (viewport.height - image.height * scale) / 2))
+    }
+
+    static func imagePoint(_ tap: CGPoint, image: CGSize, viewport: CGSize, fill: Bool) -> CGPoint? {
+        guard image.width > 0, image.height > 0, viewport.width > 0, viewport.height > 0,
+            CGRect(origin: .zero, size: viewport).contains(tap)
+        else { return nil }
+        let rect = projected(CGRect(origin: .zero, size: image), image: image, viewport: viewport, fill: fill)
+        guard rect.contains(tap) else { return nil }
+        return CGPoint(
+            x: (tap.x - rect.minX) * image.width / rect.width,
+            y: (tap.y - rect.minY) * image.height / rect.height)
     }
 
     // Video output is rotated clockwise 90° from the back camera's device space.

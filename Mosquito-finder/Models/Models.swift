@@ -181,9 +181,9 @@ nonisolated struct RuntimeDetectionSettings {
         modelMode: .detectorDfine,
         stage2ConfidenceThreshold: 0.95,
         minZoomFactor: 1.5,
-        centerRegionRatio: 0.135,
+        centerRegionRatio: 0.22,
         minTargetSize: 10,
-        stableFrameCount: 5,
+        stableFrameCount: 3,
         stage2Cooldown: 0.6,
         maxStage1Detections: 10,
         stage1LocalContrastThreshold: 0.06,
@@ -262,6 +262,17 @@ nonisolated struct RuntimeDetectionSettings {
             applyPreset(.detectorDfine)
         }
 
+        // Migrate the previous stock pair once. Do not reset tuned parameters on every launch.
+        if mode == .detectorDfine, !defaults.bool(forKey: "scanTimingV3") {
+            let ratio = defaults.double(forKey: "centerRegionRatio")
+            if ratio == 0.135 || ratio == 0.38 {
+                defaults.set(Double(preset.centerRegionRatio), forKey: "centerRegionRatio")
+                if defaults.integer(forKey: "stableFrameCount") == 5 {
+                    defaults.set(preset.stableFrameCount, forKey: "stableFrameCount")
+                }
+            }
+            defaults.set(true, forKey: "scanTimingV3")
+        }
         let storedCenter = CGFloat(defaults.doubleOrDefault("centerRegionRatio", Double(preset.centerRegionRatio)))
         // Migrate only the old stock D-FINE center gate. Keep deliberate tuning.
         let centerRatio = mode == .detectorDfine && storedCenter == 0.38 ? preset.centerRegionRatio : storedCenter
